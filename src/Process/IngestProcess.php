@@ -3,11 +3,7 @@
 declare(strict_types=1);
 
 /**
- * ingest 进程：推流池。
- *
- * RTMP publish（端口 $rtmpPort）+ HTTP-FLV publish（POST /live/x，端口 $httpPort）
- * → RTMP 解析 → 写 shm 帧段 → 向 control 注册（publish.req 等回复，拒绝则中断推流）。
- * 每 5s 上报统计 + 流租约心跳；收到 notify.kick 断开对应推流。
+ * ingest 进程：推流池（RTMP publish + HTTP-FLV publish，同一 Worker）。
  */
 
 namespace MediaServer\Process;
@@ -18,31 +14,33 @@ use MediaServer\Utils\StreamRegistryClient;
 
 final class IngestProcess
 {
-    public static function run(int $rtmpPort, string $rtmpHost, int $httpPort, string $httpHost, string $registryAddr): void
+    public static function run(int $rtmpPort, string $rtmpHost, int $httpPort, string $httpHost, string $registryAddr): \Workerman\Worker
     {
-        MediaServer::enableSharedMemoryFrameBus(
-            (int)(getenv('MP_SHM_FRAMESLOTS') ?: 0),
-            (int)(getenv('MP_SHM_DATAKB') ?: 0)
-        );
-        MediaServer::enableIngestRole();       // 拒绝 RTMP play / HTTP play
-        MediaServer::setRegistryClient(new StreamRegistryClient($registryAddr, 'ingest'));
-        RecorderManager::$enabled = false;     // 录像由独立池负责
-
-        // RTMP 推流入口
         $worker = new \Workerman\Worker("tcp://$rtmpHost:$rtmpPort");
+        $worker->name = 'ingest';
         $worker->onConnect = function ($connection) {
             new \MediaServer\Rtmp\RtmpStream(
                 new \MediaServer\Utils\WMBufferStream($connection)
             );
         };
-        $worker->onWorkerStart = function ($w) use ($httpPort, $httpHost) {
-            // HTTP-FLV 推流入口（POST /live/x）
+        $worker->onWorkerStart = function ($w) use ($httpPort, $httpHost, $registryAddr) {
+            bind_worker_cpu($w->id ?? 0, 1);  // ingest 从物理核心 1 开始（core 0 留给 control）
+            // 静态状态必须在 fork 后的子进程里初始化，否则被其他 Worker 的 run() 覆盖
+            MediaServer::enableSharedMemoryFrameBus(
+                (int)(getenv('MP_SHM_FRAMESLOTS') ?: 0),
+                (int)(getenv('MP_SHM_DATAKB') ?: 0)
+            );
+            MediaServer::enableIngestRole();
+            MediaServer::setRegistryClient(new StreamRegistryClient($registryAddr, 'ingest'));
+            \MediaServer\Recorder\RecorderManager::$enabled = false;
+
             \MediaServer\Admin\AdminAuth::$startTime = timestamp();
             \MediaServer\Http\HttpWMServer::$publicPath = __DIR__ . '/../public';
             $httpServer = new \MediaServer\Http\IngestHttpServer($httpPort, $httpHost);
+            $httpServer->reusePort = true;
             $httpServer->listen();
 
-            // 统计上报 + 流租约心跳：每 5s 推给 control
+            // 统计上报 + 流租约心跳：每 5s
             \Workerman\Timer::add(5, function () {
                 $client = MediaServer::$registryClient;
                 $stats = MediaServer::getServerStats();
@@ -61,7 +59,6 @@ final class IngestProcess
                 $client->send('heartbeat', ['pid' => getmypid(), 'paths' => $paths]);
             });
 
-            // notify.kick：管理踢出，断开对应推流（触发 on_close → publish.end）
             MediaServer::$registryClient->onNotify(function (array $ev) {
                 if (($ev['op'] ?? '') === 'notify.kick') {
                     $path = (string)($ev['path'] ?? '');
@@ -72,7 +69,6 @@ final class IngestProcess
                 }
             });
         };
-
-        \Workerman\Worker::runAll();
+        return $worker;
     }
 }

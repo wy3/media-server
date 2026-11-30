@@ -3,12 +3,7 @@
 declare(strict_types=1);
 
 /**
- * play 进程：播放池。
- *
- * RTMP play（端口 $rtmpPort）+ HTTP-FLV/WS-FLV play（端口 $httpPort）。
- * 播放接入 → subscribe.req 等 control 回复（publishing 立即消费 / awaiting
- * 等推流开始 10s 超时关闭 / 拒绝关闭）；帧数据固定间隔刷 shm 扇出（数据面
- * 零消息传递，帧延迟上界 = 刷帧间隔 50ms）。每 5s 上报统计。
+ * play 进程：拉流池（RTMP playback + HTTP-FLV/WS-FLV playback，同一 Worker）。
  */
 
 namespace MediaServer\Process;
@@ -20,47 +15,49 @@ use MediaServer\Utils\StreamRegistryClient;
 
 final class PlayProcess
 {
-    public static function run(int $rtmpPort, string $rtmpHost, int $httpPort, string $httpHost, string $registryAddr): void
+    public static function run(int $rtmpPort, string $rtmpHost, int $httpPort, string $httpHost, string $registryAddr): \Workerman\Worker
     {
-        RecorderManager::$enabled = false;
-        MediaServer::enableShmStreamDiscovery();   // shmStreamDiscovery + processRole='play'
-        $consumer = new SharedMemoryFrameBusConsumer(new StreamRegistryClient($registryAddr, 'subscribe'));
-        MediaServer::$frameBusConsumer = $consumer;
-        // play 进程的 registryClient 与帧消费者共用同一条订阅连接
-        MediaServer::setRegistryClient($consumer->getRegistry());
-
-        $consumer->onAnyFrame(function (
-            string $path, string $payload, int $seq, bool $isKey, int $frameType, int $timestamp, int $special
-        ) {
-            // 确保有 shm publisher（RTMP/HTTP 播放端连接时会用到）
-            MediaServer::addShmPublishStream($path);
-            $frame = match ($frameType) {
-                \MediaServer\MediaReader\MediaFrame::VIDEO_FRAME => new \MediaServer\MediaReader\VideoFrame($payload, $timestamp),
-                \MediaServer\MediaReader\MediaFrame::AUDIO_FRAME => new \MediaServer\MediaReader\AudioFrame($payload, $timestamp),
-                \MediaServer\MediaReader\MediaFrame::META_FRAME => new \MediaServer\MediaReader\MetaDataFrame($payload),
-                default => null,
-            };
-            if ($frame !== null) {
-                MediaServer::sendToPlayersByPath($frame, $path);
-            }
-        });
-
-        $worker = new \Workerman\Worker("tcp://$rtmpHost:$rtmpPort");   // RTMP 播放入口
+        $worker = new \Workerman\Worker("tcp://$rtmpHost:$rtmpPort");
+        $worker->name = 'play';
         $worker->onConnect = function ($connection) {
             new \MediaServer\Rtmp\RtmpStream(
                 new \MediaServer\Utils\WMBufferStream($connection)
             );
         };
-        $worker->onWorkerStart = function ($w) use ($consumer, $httpPort, $httpHost) {
-            $consumer->start();
+        $worker->onWorkerStart = function ($w) use ($registryAddr, $httpPort, $httpHost) {
+            // 静态状态在 fork 后初始化，避免被其他 Worker 的 run() 覆盖
+            \MediaServer\Recorder\RecorderManager::$enabled = false;
+            // play worker 绑核：默认从物理核索引 2 开始（control=0, ingest=1）
+            bind_worker_cpu($w->id ?? 0, 2);
+            MediaServer::enableShmStreamDiscovery();
+            $consumer = new SharedMemoryFrameBusConsumer(new StreamRegistryClient($registryAddr, 'subscribe'));
+            MediaServer::$frameBusConsumer = $consumer;
+            MediaServer::setRegistryClient($consumer->getRegistry());
 
-            // HTTP-FLV / WS-FLV 播放入口
+            $consumer->onAnyFrame(function (
+                string $path, string $payload, int $seq, bool $isKey, int $frameType, int $timestamp, int $special
+            ) {
+                MediaServer::addShmPublishStream($path);
+                $frame = match ($frameType) {
+                    \MediaServer\MediaReader\MediaFrame::VIDEO_FRAME => new \MediaServer\MediaReader\VideoFrame($payload, $timestamp),
+                    \MediaServer\MediaReader\MediaFrame::AUDIO_FRAME => new \MediaServer\MediaReader\AudioFrame($payload, $timestamp),
+                    \MediaServer\MediaReader\MediaFrame::META_FRAME => new \MediaServer\MediaReader\MetaDataFrame($payload),
+                    default => null,
+                };
+                if ($frame !== null) {
+                    MediaServer::sendToPlayersByPath($frame, $path);
+                }
+            });
+
+            $consumer->start();
             \MediaServer\Admin\AdminAuth::$startTime = timestamp();
+
+            // HTTP-FLV / WS-FLV 播放入口（与 RTMP 同一个进程）
             \MediaServer\Http\HttpWMServer::$publicPath = __DIR__ . '/../public';
             $httpServer = new \MediaServer\Http\PlayHttpServer($httpPort, $httpHost);
+            $httpServer->reusePort = true;
             $httpServer->listen();
 
-            // 统计上报：每 5s
             \Workerman\Timer::add(5, function () {
                 $client = MediaServer::$registryClient;
                 $stats = MediaServer::getServerStats();
@@ -75,7 +72,6 @@ final class PlayProcess
                 ]);
             });
         };
-
-        \Workerman\Worker::runAll();
+        return $worker;
     }
 }

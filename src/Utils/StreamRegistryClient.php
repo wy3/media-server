@@ -109,7 +109,7 @@ class StreamRegistryClient
         $this->conn = $conn;
 
         // 建立后立即握手（control 回 ok 后触发 outbox 补发）
-        $conn->send(json_encode(['mid' => 0, 'op' => 'hello', 'role' => $this->role, 'pid' => getmypid()]));
+        $conn->send(json_encode(['mid' => 0, 'op' => 'hello', 'role' => $this->role, 'pid' => getmypid()]) . "\n");
         return $conn;
     }
 
@@ -161,13 +161,15 @@ class StreamRegistryClient
         $this->pendingTimeout[$mid] = microtime(true) + 3.0;
         $msg = array_merge(['mid' => $mid, 'op' => $op], $payload);
         if (!$this->handshaken) {
+            logger()->debug('[registry-client] request to outbox mid={mid} op={op}', ['mid' => $mid, 'op' => $op]);
             // 未握手时 send 会早于 onConnect 里的 hello 被 flush，导致 control
             // 先收到业务请求、后收到 hello（hello 被判 bad request）。放进 outbox，
             // 等 hello ok 后按序补发（回调已存 pending，靠 mid 匹配回复）。
             $this->outbox[] = $msg;
             return;
         }
-        $conn->send(json_encode($msg));
+        logger()->debug('[registry-client] request send mid={mid} op={op}', ['mid' => $mid, 'op' => $op]);
+        $conn->send(json_encode($msg) . "\n");
     }
 
     /**
@@ -184,7 +186,7 @@ class StreamRegistryClient
             $this->outbox[] = array_merge(['mid' => 0, 'op' => $op], $payload);
             return;
         }
-        $conn->send(json_encode(array_merge(['mid' => 0, 'op' => $op], $payload)));
+        $conn->send(json_encode(array_merge(['mid' => 0, 'op' => $op], $payload)) . "\n");
     }
 
     /** @var list<array<string, mixed>> 握手前缓存的待发消息 */
@@ -202,8 +204,9 @@ class StreamRegistryClient
             $this->handshaken = true;
             $outbox = $this->outbox;
             $this->outbox = [];
+            logger()->debug('[registry-client] handshake ok, flush outbox n={n}', ['n' => count($outbox)]);
             foreach ($outbox as $m) {
-                $this->conn?->send(json_encode($m));
+                $this->conn?->send(json_encode($m) . "\n");
             }
             return;
         }

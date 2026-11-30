@@ -217,12 +217,13 @@ X-Auth-Token: <token>
 ## 性能基准
 
 服务按功能拆分为多个单用途进程（control / ingest / play / admin，录像可选），
-通过增加 play 或 ingest 进程横向扩展。压测采用自动爬坡策略：每 5 秒向每个
-未饱和进程追加 100 路；单进程 CPU 连续 ≥80% 维持 30 秒判定为饱和；随后
-保持负载 40 秒做稳定性考核。
+通过增加 play 或 ingest 进程横向扩展。压测采用自动爬坡：投递一批 → 等待
+实际注册完成 → 固定窗口采样 CPU → 平均 CPU 连续 ≥80% 维持 30 秒判定饱和
+→ 保持 40 秒做稳定性考核。
 
-**测试条件**：AMD Ryzen 9 9900X（12C/24T）、Windows、PHP 8.4.25、
-1080p30 4096 kb/s、ffmpeg `-c copy` 推流、rtmpstress 拉流、录像关闭。
+**测试条件**：AMD Ryzen 9 9900X（12C/24T）、WSL2（Ubuntu 24.04 /
+PHP 8.3.6 / event 3.2.0）、1080p30 4096 kb/s、Linux ffmpeg `-c copy` 推流
+（`-f tee -use_fifo 1`）、srs-bench `sb_rtmp_load` 拉流、录像关闭。
 
 ### 拉流容量与 play 进程数
 
@@ -248,11 +249,50 @@ X-Auth-Token: <token>
 推流每路约 1.15 MB（GOP 缓存）、0.11% CPU。**开启 JIT 可降低推流路径约 9% CPU**
 （FLV 解析被 JIT 编译），代价是少量内存——建议 ingest 进程开启。关闭 GC 无明显收益。
 
+### Workerman 原生多进程 + CPU 绑核（WSL，最新）
+
+服务已切换到 Workerman 原生多进程（`php start.php start`，
+`$worker->count` + `reusePort` 共享端口）。Linux 下可将 worker 绑定到
+**物理核心**（`MP_CPU_AFFINITY=1`；control→core 0，ingest→core 2,4,...，
+客户端→剩余核心），避免超线程兄弟争抢。
+
+测试流规格：**H.264 1920×1080 @ 30fps，视频 4096 kbps + 音频 AAC 128 kbps
+（单路 4.151 Mbps，30 秒样本，`-c copy` 推流）**。
+
+| 方向 | 进程数 | 路数 | CPU/进程 | 实测吞吐 | 比值 |
+|---|---|---|---|---|---|
+| 推流 | ingest=8 | **4000** | 93.4% | **17.28 Gbps** | 104% |
+| 拉流 | play=8 | **6000** | 21-22% | **25.69 Gbps** | 103% |
+
+> 吞吐读的是回环接口字节计数，比 ffmpeg 自报的 FLV 输出码率
+> （4.1645 Mbps/路）高约 3-5%。已排除回环双计、TCP/IP 头、chunk 头
+> 与 muxing overhead（合计仅约 1%）；**剩余约 4% 未完全定位**，
+> 所以 >100% 是口径差异而非超过理论性能。应以
+> **17.28 / 25.69 Gbps**（含全部线上开销）作为真实能力值。
+
+> 推流上限约 4000 路：服务端每路流分配一个 SysV 共享内存段（2.26 MB），
+> 而 `kernel.shmmni = 4096`（WSL 中只读），超过后 shm 分配失败、吞吐崩塌。
+> **每个 ffmpeg 进程推 400 路**最佳——推到 800 路时客户端 FIFO 线程调度
+> 成为瓶颈（吞吐只有 67-83%）。
+>
+> 拉流单路成本约为推流的 1/4（只读共享内存转发，不写入、不做 CRC），
+> 所以 play=8 用 1/4 的 CPU 承载了多 50% 的路数。
+
+拉流容量用 srs-bench `sb_rtmp_load`（WSL 协程客户端）验证：
+8 进程 × 6000 路，保持率 100%。
+
+> 注意：`use_fifo=1` 是关键——不加时单进程建连仅约 6 路/秒。
+
+完整数据、测试方法、高并发 bug 修复说明见
+[tests/bench/RESULTS.md](tests/bench/RESULTS.md)，
+用 `tests/bench/ramp_push_linux.sh` 与 `tests/bench/hold_pull.sh` 复现。
+
 ### 详细资料
 
 | 文档 | 内容 |
 |---|---|
 | [docs/rtmp-parsing-performance.md](docs/rtmp-parsing-performance.md) | RTMP 解析热路径剖析 |
+| [docs/performance-improvements.md](docs/performance-improvements.md) | 压测瓶颈分析与改进方案（含实测开销拆解与优先级） |
 | [tests/bench/PROCEDURE.md](tests/bench/PROCEDURE.md) | 完整测试流程、环境准备、指标口径、常见问题 |
 | [tests/bench/RESULTS.md](tests/bench/RESULTS.md) | 全部原始数据与逐项分析（中文，含旧单进程基线与新多进程数据） |
 | [tests/bench/RESULTS_EN.md](tests/bench/RESULTS_EN.md) | Full data and analysis (English) |
@@ -260,11 +300,14 @@ X-Auth-Token: <token>
 
 复现命令：
 
-```powershell
+```bash
 php tests/smoke.php
-.\tests\bench\s4_ramp.ps1 -Scenario pull -PlayCount 6
-.\tests\bench\s4_ramp.ps1 -Scenario push -EnableJit
-.\tests\bench\gen_samples.ps1   # 仅当 tests/bench/samples/ 不存在时
+
+# 推流压测（WSL）：8 个 ingest 进程，每个 Linux ffmpeg 400 路
+MP_CPU_AFFINITY=1 bash tests/bench/ramp_push_linux.sh 8 400 8000 400
+
+# 拉流压测（WSL）：8 个 play 进程，固定 6000 路并发
+bash tests/bench/hold_pull.sh 8 6000 60 2
 ```
 
 ## 测试

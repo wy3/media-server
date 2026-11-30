@@ -3,50 +3,66 @@
 declare(strict_types=1);
 
 /**
- * 统一启动入口：配置全部服务后按多进程模式运行。
+ * Workerman 原生多进程启动入口。
  *
- * 推流（ingest）与拉流（play）的 host/port 彼此独立配置。
+ * 用法：php start.php start [-d] / stop / restart / status
+ *
+ * 所有 Worker（control / ingest / play / admin）在此声明，
+ * 由 Workerman 统一管理进程；横向扩展通过 ServerConfig 的 count 实现。
  */
 
 require_once __DIR__ . '/vendor/autoload.php';
 require_once __DIR__ . '/src/functions.php';
 
-//录像配置
-\MediaServer\Recorder\RecorderManager::$enabled = true;
-// 录像数据存放在 public 之外，避免 recordings.db 与分段 .mp4 被 HTTP 直接下载
-\MediaServer\Recorder\RecorderManager::$recordPath = __DIR__ . '/record';
-\MediaServer\Recorder\RecorderManager::$fragmentDurationMs = 2000;  //fMP4 分片时长
-\MediaServer\Recorder\RecorderManager::$segmentDurationMs = 60000;  //单个 .mp4 文件时长
+use MediaServer\Process\AdminProcess;
+use MediaServer\Process\ControlProcess;
+use MediaServer\Process\IngestProcess;
+use MediaServer\Process\PlayProcess;
+use MediaServer\ServerConfig;
+use Workerman\Worker;
 
-//管理后台账号配置
+if (extension_loaded('event')) {
+    Worker::$eventLoopClass = '\Workerman\Events\Event';
+}
+
+// 环境变量覆盖（压测 / 容器）
+ServerConfig::loadFromEnv();
+
+// ── 基础配置 ──
+\MediaServer\Recorder\RecorderManager::$enabled = true;
+\MediaServer\Recorder\RecorderManager::$recordPath = __DIR__ . '/record';
+\MediaServer\Recorder\RecorderManager::$fragmentDurationMs = 2000;
+\MediaServer\Recorder\RecorderManager::$segmentDurationMs = 60000;
 \MediaServer\Admin\AdminAuth::$username = 'admin';
 \MediaServer\Admin\AdminAuth::$password = 'admin123';
+\MediaServer\Http\HttpWMServer::$publicPath = __DIR__ . '/public';
 
-// ── 进程数量 ──
-\MediaServer\ServerConfig::$ingestCount = 1;
-\MediaServer\ServerConfig::$playCount = 1;
-\MediaServer\ServerConfig::$recordCount = 1;
+$dbFile = getenv('MP_REGISTRY_DB') ?: (__DIR__ . '/record/registry.db');
 
-// ── 推流进程（ingest）监听配置 ──
-\MediaServer\ServerConfig::$ingestRtmpHost = '0.0.0.0';
-\MediaServer\ServerConfig::$ingestRtmpPort = 1935;
-\MediaServer\ServerConfig::$ingestHttpHost = '0.0.0.0';
-\MediaServer\ServerConfig::$ingestHttpPort = 18081;
+// 声明所有 Worker（各 Process::run 只负责 new Worker + 绑定回调，不再 runAll）
+ControlProcess::run(ServerConfig::$registryPort, ServerConfig::$registryHost, $dbFile);
 
-// ── 拉流进程（play）监听配置 ──
-\MediaServer\ServerConfig::$playRtmpHost = '0.0.0.0';
-\MediaServer\ServerConfig::$playRtmpPort = 1936;
-\MediaServer\ServerConfig::$playHttpHost = '0.0.0.0';
-\MediaServer\ServerConfig::$playHttpPort = 18080;
+// ingest：RTMP + HTTP 在同一 Worker，多 worker 复用同一端口
+$ingestWorker = IngestProcess::run(
+    ServerConfig::$ingestRtmpPort, ServerConfig::$ingestRtmpHost,
+    ServerConfig::$ingestHttpPort, ServerConfig::$ingestHttpHost,
+    ServerConfig::$registryClientAddr
+);
+$ingestWorker->count = max(1, ServerConfig::$ingestCount);
+$ingestWorker->reusePort = true;
 
-// ── 管理后台（admin）监听配置 ──
-\MediaServer\ServerConfig::$adminHttpHost = '0.0.0.0';
-\MediaServer\ServerConfig::$adminHttpPort = 18099;
+// play：RTMP + HTTP 在同一 Worker；count=0 时不声明（纯推流压测可关闭播放）
+if (ServerConfig::$playCount > 0) {
+    $playWorker = PlayProcess::run(
+        ServerConfig::$playRtmpPort, ServerConfig::$playRtmpHost,
+        ServerConfig::$playHttpPort, ServerConfig::$playHttpHost,
+        ServerConfig::$registryClientAddr
+    );
+    $playWorker->count = ServerConfig::$playCount;
+    $playWorker->reusePort = true;
+}
 
-// ── 注册中心（control）监听配置 ──
-\MediaServer\ServerConfig::$registryHost = '0.0.0.0';
-\MediaServer\ServerConfig::$registryPort = 18090;
-\MediaServer\ServerConfig::$registryClientAddr = '127.0.0.1:18090';
+AdminProcess::run(ServerConfig::$adminHttpPort, ServerConfig::$adminHttpHost, __DIR__ . '/record', ServerConfig::$registryClientAddr);
 
-// 全部按多进程模式运行
-require __DIR__ . '/start_multiprocess.php';
+// 唯一的 runAll
+Worker::runAll();

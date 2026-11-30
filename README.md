@@ -218,12 +218,14 @@ Every call except `login` requires a valid token, supplied via `X-Auth-Token`, `
 
 The server runs as a set of single-purpose processes (control / ingest / play /
 admin, recording optional) and scales horizontally by adding play or ingest
-workers. Benchmarks use the automatic ramping strategy: +100 streams every 5 s
-to each unsaturated worker, a worker is "saturated" when its own CPU stays
-≥80% for 30 s, then the load is held for a 40 s stability check.
+workers. Benchmarks use automatic ramping: submit a batch, wait until the
+streams are actually registered, sample CPU over a fixed window, mark
+saturated when average worker CPU stays ≥80% for 30 s, then hold 40 s for
+stability.
 
-**Test conditions**: AMD Ryzen 9 9900X (12C/24T), Windows, PHP 8.4.25,
-1080p30 4096 kb/s, ffmpeg `-c copy` push, rtmpstress pull, recording disabled.
+**Test conditions**: AMD Ryzen 9 9900X (12C/24T), WSL2 (Ubuntu 24.04 /
+PHP 8.3.6 / event 3.2.0), 1080p30 4096 kb/s, Linux ffmpeg `-c copy` push
+(`-f tee -use_fifo 1`), srs-bench `sb_rtmp_load` pull, recording disabled.
 
 ### Pull capacity by play-worker count
 
@@ -251,11 +253,51 @@ Each push costs ~1.15 MB (GOP cache) and ~0.11% CPU. **Enabling JIT cuts
 push-path CPU by ~9%** (FLV parsing is JIT-compiled) at a small memory cost —
 recommended for ingest workers. Disabling GC showed no meaningful benefit.
 
+### Native Workerman multi-process + CPU pinning (WSL, latest)
+
+The server now runs as native Workerman multi-process (`php start.php start`
+with `$worker->count` + `reusePort`). On Linux, workers can be pinned to
+**physical cores** (`MP_CPU_AFFINITY=1`; control→core 0, ingest→core 2,4,...,
+clients→remaining cores), avoiding SMT sibling contention.
+
+Test stream: **H.264 1920×1080 @ 30fps, 4096 kbps video + AAC 128 kbps audio
+(4.151 Mbps per stream, 30 s sample, `-c copy` push)**.
+
+| Direction | Workers | Streams | CPU/worker | Measured throughput | Ratio |
+|---|---|---|---|---|---|
+| Push | ingest=8 | **4000** | 93.4% | **17.28 Gbps** | 104% |
+| Pull | play=8 | **6000** | 21-22% | **25.69 Gbps** | 103% |
+
+> Throughput is read from loopback interface byte counters, which run about
+> 3-5% above the FLV output bitrate ffmpeg reports (4.1645 Mbps/stream).
+> Loopback double counting, TCP/IP and chunk headers, and muxing overhead
+> were all ruled out or account for only ~1%; **the remaining ~4% is not yet
+> identified**, so the >100% ratios are a scope difference rather than
+> exceeding theoretical performance. Treat **17.28 / 25.69 Gbps** as the
+> on-the-wire capability.
+
+> Push is capped at ~4000 streams: the server allocates one SysV shm segment
+> (2.26 MB) per stream and `kernel.shmmni = 4096` (read-only in WSL). Beyond
+> that, shm allocation fails and throughput collapses. Use **400 streams per
+> ffmpeg process** — with 800 per process, client-side FIFO thread scheduling
+> limits throughput to 67-83%.
+>
+> Pull is ~4× cheaper per stream (read + forward, no shm write/CRC), so
+> play=8 handles 50% more streams at 1/4 the CPU.
+
+> Note: `use_fifo=1` is essential — without it a single ffmpeg connects only
+> ~6 streams/s.
+
+See [tests/bench/RESULTS.md](tests/bench/RESULTS.md) for the full table,
+methodology, concurrency bug fixes and caveats; use
+`tests/bench/ramp_push_linux.sh` and `tests/bench/hold_pull.sh` to reproduce.
+
 ### Further reading
 
 | Document | Contents |
 |---|---|
 | [docs/rtmp-parsing-performance.md](docs/rtmp-parsing-performance.md) | RTMP parsing hot-path analysis |
+| [docs/performance-improvements.md](docs/performance-improvements.md) | Bottleneck analysis from benchmarks and prioritized improvement plan |
 | [tests/bench/PROCEDURE.md](tests/bench/PROCEDURE.md) | Full test procedure, setup, metric definitions, FAQ |
 | [tests/bench/RESULTS.md](tests/bench/RESULTS.md) | Raw data and analysis (Chinese, historic single-process baselines + new multi-process) |
 | [tests/bench/RESULTS_EN.md](tests/bench/RESULTS_EN.md) | Full data and analysis (English) |
@@ -263,11 +305,14 @@ recommended for ingest workers. Disabling GC showed no meaningful benefit.
 
 Reproduce with:
 
-```powershell
+```bash
 php tests/smoke.php
-.\tests\bench\s4_ramp.ps1 -Scenario pull -PlayCount 6
-.\tests\bench\s4_ramp.ps1 -Scenario push -EnableJit
-.\tests\bench\gen_samples.ps1   # only if tests/bench/samples/ is missing
+
+# Push benchmark (WSL): 8 ingest workers, 400 streams per Linux ffmpeg
+MP_CPU_AFFINITY=1 bash tests/bench/ramp_push_linux.sh 8 400 8000 400
+
+# Pull benchmark (WSL): 8 play workers, fixed 6000 concurrent streams
+bash tests/bench/hold_pull.sh 8 6000 60 2
 ```
 
 ## Tests

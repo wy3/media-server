@@ -116,6 +116,7 @@ class SharedMemoryFrameBusConsumer
         });
         $this->registry->onHello(function (array $paths) {
             foreach ($paths as $p) {
+                $this->subscribed[$p] = true;
                 $this->activateStream($p, []);
             }
         });
@@ -132,25 +133,50 @@ class SharedMemoryFrameBusConsumer
         $this->paths[$key] = $path;
     }
 
+    /** @var array<string, bool> path => 已成功订阅（publishing 或 notify.publish） */
+    private array $subscribed = [];
+
+    /** @var array<string, bool> path => subscribe.req 进行中 */
+    private array $subscribing = [];
+
     /**
-     * 播放端请求接入一路流（协议 4.2）：
-     *   subscribe.req 异步等回复——publishing 立即激活；
-     *   awaiting 挂起（10s 超时关闭）；拒绝则关闭该路播放。
+     * 该流是否已发起过订阅（含进行中）。
+     * 供 addPlayer() 判断：同一进程对同一路流只订阅一次。
+     */
+    public function isSubscribed(string $path): bool
+    {
+        return isset($this->subscribed[$path])
+            || isset($this->subscribing[$path])
+            || isset($this->awaiting[$path]);
+    }
+
+    /**
+     * 播放端请求接入一路流（协议 4.2）。
+     *
+     * 订阅是 path 级的：同一路流的多个播放端只发一次 subscribe.req，
+     * 避免并发订阅时某个请求超时把整条流的所有播放端一起关掉。
      */
     public function subscribeStream(string $path): void
     {
+        if (isset($this->subscribed[$path]) || isset($this->subscribing[$path])) {
+            return;
+        }
+        $this->subscribing[$path] = true;
         $this->registry->request('subscribe.req', ['path' => $path], function (?array $reply) use ($path) {
+            unset($this->subscribing[$path]);
             if ($reply === null) {
-                // control 不可用/超时：关闭这路播放（control 是全局依赖，fail-fast）
-                $this->closePlayer($path);
+                // control 不可用/超时：仅在无活跃播放端时关闭（fail-fast）
+                $this->failSubscribe($path);
                 return;
             }
             if (!$reply['ok']) {
                 // 被拒绝（被踢/非法）
-                $this->closePlayer($path);
+                $this->failSubscribe($path);
                 return;
             }
             if ($reply['state'] === 'publishing') {
+                $this->subscribed[$path] = true;
+                unset($this->awaiting[$path]);
                 $this->streamShm[$path] = $reply['shm'];
                 $this->activateStream($path, $this->streamShm[$path]);
                 return;
@@ -158,6 +184,19 @@ class SharedMemoryFrameBusConsumer
             // awaiting：流还没推，挂起等 notify.publish，10s 超时关闭
             $this->awaiting[$path] = microtime(true);
         });
+    }
+
+    /**
+     * 订阅失败：仅当该 path 没有任何活跃播放端时才关闭。
+     * 避免后续接入的播放端被前面失败的订阅请求连坐。
+     */
+    private function failSubscribe(string $path): void
+    {
+        if (\MediaServer\MediaServer::getPlayStreams($path) !== []) {
+            return;
+        }
+        unset($this->awaiting[$path]);
+        $this->closePlayer($path);
     }
 
     /**
@@ -187,7 +226,7 @@ class SharedMemoryFrameBusConsumer
             if (($now - $since) >= self::AWAIT_TIMEOUT) {
                 unset($this->awaiting[$path]);
                 logger()->warning('[consumer] {path} await timeout (no publish in {t}s), closing players', ['path' => $path, 't' => self::AWAIT_TIMEOUT]);
-                $this->closePlayer($path);
+                $this->failSubscribe($path);
             }
         }
     }
@@ -254,6 +293,7 @@ class SharedMemoryFrameBusConsumer
             case 'notify.publish':
                 $path = (string)($ev['path'] ?? '');
                 if ($path === '') break;
+                $this->subscribed[$path] = true;
                 unset($this->awaiting[$path]);   // 等到了（如果在等）
                 $shm = is_array($ev['shm'] ?? null) ? $ev['shm'] : [];
                 $this->activateStream($path, $shm);
@@ -262,6 +302,7 @@ class SharedMemoryFrameBusConsumer
             case 'notify.unpublish':
                 $path = (string)($ev['path'] ?? '');
                 if ($path === '') break;
+                unset($this->subscribed[$path], $this->awaiting[$path]);
                 $key = SharedMemoryFrameBus::keyForPath($path);
                 if (isset($this->segments[$key]) || isset($this->lastReadSeq[$key])) {
                     $this->streamEnded[$key] = true;

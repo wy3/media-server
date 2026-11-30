@@ -1,0 +1,78 @@
+fix: 修复高并发下的 registry 与订阅缺陷，压测方案迁移到 WSL + Linux 工具链
+
+## 修复的并发 bug（均在高并发下才暴露）
+
+- **control Worker 缺 Text 协议**（src/Process/ControlProcess.php）
+  registry 用行分隔 JSON，但 control 未设 `\Workerman\Protocols\Text`，
+  并发请求粘在同一 TCP 包时只解析第一条，其余请求超时。
+  修复后 5 路并发 publish 从 1 路成功变为 5 路全部成功。
+
+- **StreamRegistryClient 发送缺换行**（src/Utils/StreamRegistryClient.php）
+  hello / request / send / outbox flush 共 4 处 `json_encode()` 后补 `\n`。
+
+- **订阅幂等**（src/Utils/SharedMemoryFrameBusConsumer.php + MediaServer::addPlayer）
+  同一路流的每个播放端都会发 `subscribe.req`，任一请求超时会关闭该 path
+  下的**所有**播放端，导致连接整批归零。改为 path 级只订阅一次
+  （新增 `isSubscribed()` 与 `subscribed`/`subscribing` 状态），
+  失败时仅在无活跃播放端时才关闭。修复后 200 路拉流 0 断连。
+
+- **绑核超出物理核数时放弃绑定**（src/functions.php）
+  原逻辑 `if (!isset($cores[$index])) return;` 导致 20 进程时后 8 个
+  完全不绑核、CPU 统计失真。改为 `index %= count($cores)` 循环复用。
+
+- **AdminApiProxy 空回复未防护**（src/AdminApiProxy.php）
+  高并发下 admin 查询可能拿到空回复，补 `is_array()` 判断避免
+  "access array offset on null" 警告。
+
+## Workerman 原生多进程（start.php）
+
+- 从外部启动器（start_multiprocess.php）切换到 `php start.php start`：
+  一个文件声明所有 Worker，`$worker->count` + `reusePort` 共享端口。
+- 各 Process 的静态状态初始化（processRole / registryClient / shm framebus）
+  从 fork 前移到 `onWorkerStart`，避免多 Worker 互相覆盖。
+- 支持 `playCount=0`（纯推流压测）、Worker 命名（control/ingest/play/admin）。
+
+## 压测方案重构
+
+删除全部 PowerShell 脚本（11 个 .ps1）与 Windows 版 ramp_push.sh，
+统一迁移到 WSL + Linux 工具链：
+
+- **推流**：Linux ffmpeg `-f tee -use_fifo 1`
+  - `use_fifo` 让每个 slave 在独立线程建连：6 路/秒 → 800 路/10 秒
+  - `onfail=ignore` 保证单个 slave 失败不拖垮整个 tee
+  - 每进程 400 路最佳（800 路时 FIFO 线程调度成为客户端瓶颈）
+- **拉流**：srs-bench `sb_rtmp_load`（state-threads 协程，单进程 5000 并发）
+- 新增 `tests/bench/ramp_push_linux.sh`、`hold_pull.sh`、`lib/*.sh`
+- 两个脚本均按「投递 → 等建满 → 固定窗口采样 → 饱和判定 → 稳态」流程，
+  并在稳态期间按整段累计测量吞吐（避免 1 秒窗口撞上 GOP 突发）
+
+## 实测数据（WSL2，ingest=8 / play=8，1080p30 4.151 Mbps）
+
+| 方向 | 路数 | CPU | 实测吞吐 | 限制 |
+|---|---|---|---|---|
+| 推流 | 4000 | 93.4% | 17.28 Gbps | kernel.shmmni=4096 |
+| 拉流 | 6000 | 21-22% | 25.69 Gbps | 未饱和 |
+
+## 新增文档 docs/performance-improvements.md
+
+用实测定位真正的瓶颈（推翻「内存拷贝」的初始假设）：
+
+| 环节 | 每帧耗时 | 占 43.1 µs |
+|---|---|---|
+| RTMP chunk 重组（状态机） | ~41 µs | **~95%** |
+| crc32 | 0.39 µs | 0.9% |
+| shmop_write | 0.12 µs | 0.3% |
+
+验证：180k 帧/s × 43.1 µs = 7.76 核 ≈ 实测 8 worker × 93.4% = 7.47 核。
+
+被实测否证的方案：关 crc32（仅 0.9%）、JIT（仅 2%）、零拷贝（仅 2.2%）。
+唯一显著有效的方向：type-3 chunk 快速路径（预期降 30-50% CPU）。
+
+文档同时记录了 shmmni=4096 硬限制、单段多流方案、Timer 合并与
+pps/码率上报方案，并按优先级排列。
+
+## 其他
+
+- 压测启动脚本设 `ulimit -n 65536` 与 `memory_limit=4G`
+  （高并发时 fd 与 TcpConnection 接收缓冲需要）
+- 清理过时文档章节，只保留当前方案的数据与结论

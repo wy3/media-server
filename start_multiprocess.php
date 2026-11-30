@@ -78,14 +78,18 @@ function spawnWorker(string $process, array $args, string $extDir, string $logDi
 {
     global $workers, $dbFile;
 
+    $isWindows = DIRECTORY_SEPARATOR === '\\';
     $cmd = escapeshellarg(PHP_BINARY);
     if ($extDir !== '') {
-        $cmd .= ' -d extension_dir=' . escapeshellarg($extDir);
-        $cmd .= ' -d extension=sockets -d extension=event -d extension=shmop';
-        // JIT（压测开关）：opcache 扩展必须在 CLI 下显式启用
+        if ($isWindows) {
+            $cmd .= ' -d extension_dir=' . escapeshellarg($extDir);
+            $cmd .= ' -d extension=sockets -d extension=event -d extension=shmop';
+        }
+        // JIT（压测开关）
         if (getenv('MP_JIT') === '1') {
             $buffer = getenv('MP_JIT_BUFFER') ?: '100M';
-            $cmd .= ' -d zend_extension=' . escapeshellarg($extDir . DIRECTORY_SEPARATOR . 'php_opcache.dll');
+            $opcache = $isWindows ? 'php_opcache.dll' : 'opcache.so';
+            $cmd .= ' -d zend_extension=' . escapeshellarg($extDir . DIRECTORY_SEPARATOR . $opcache);
             $cmd .= ' -d opcache.enable_cli=1 -d opcache.jit=tracing -d opcache.jit_buffer_size=' . escapeshellarg($buffer);
         }
     }
@@ -94,6 +98,10 @@ function spawnWorker(string $process, array $args, string $extDir, string $logDi
     $cmd .= ' -d memory_limit=' . escapeshellarg($memLimit);
     $cmd .= ' ' . escapeshellarg(__DIR__ . '/worker.php');
     $cmd .= ' ' . escapeshellarg($process);
+    // Linux 下 Workerman 需要显式的 start 命令；Windows 下直接运行
+    if (!$isWindows) {
+        $cmd .= ' start';
+    }
     foreach ($args as $a) {
         $cmd .= ' ' . (is_int($a) ? $a : escapeshellarg((string)$a));
     }

@@ -461,7 +461,9 @@ class MediaServer
         self::addPlayerStream($playerStream);
 
         // 多进程 play 进程：向 control 订阅这路流
-        if (self::$processRole === 'play' && self::$frameBusConsumer !== null) {
+        // 同一进程对同一路流只订阅一次（consumer 侧另有幂等兜底）
+        if (self::$processRole === 'play' && self::$frameBusConsumer !== null
+            && !self::$frameBusConsumer->isSubscribed($path)) {
             self::$frameBusConsumer->subscribeStream($path);
             self::$frameBusConsumer->onPlayerClose(function (string $p) {
                 foreach (self::getPlayStreams($p) as $ps) {

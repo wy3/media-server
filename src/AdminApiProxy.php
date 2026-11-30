@@ -81,7 +81,7 @@ final class AdminApiProxy
         $line = fgets($sock);
         fclose($sock);
         $reply = $line !== false ? json_decode(trim($line), true) : null;
-        if (!$reply['ok']) {
+        if (!is_array($reply) || !($reply['ok'] ?? false)) {
             return $name === 'listPushStream' ? [] : [
                 'publishCount' => 0, 'playCount' => 0, 'uptime' => 0,
                 'memory' => 0, 'memoryPeak' => 0, 'time' => time(),

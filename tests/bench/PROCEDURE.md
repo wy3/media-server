@@ -1,215 +1,186 @@
 # 基准测试流程
 
-本文档说明如何复现 [RESULTS.md](./RESULTS.md) 中的全部数据。
+本文是 media-server 压测的完整操作流程：环境准备 → 执行 → 指标口径 → 常见问题。
+
+> 所有压测都在 **WSL2（Ubuntu 24.04）** 内执行：
+> - **推流**：Linux ffmpeg `-f tee -use_fifo 1`（每进程 400 路）
+> - **拉流**：srs-bench `sb_rtmp_load`（协程，单进程 5000 并发）
+>
+> 服务端和客户端都在 WSL 内，走 `127.0.0.1`，不受 Windows 命令行
+> 长度（32767 字符）和 WSL interop 的影响。
 
 ## 一、环境准备
 
 ### 1.1 硬件与软件基线
 
-记录这些信息是必要的 —— 换了机器，绝对数值就不可比。
+| 项 | 值 |
+|---|---|
+| CPU | AMD Ryzen 9 9900X（12 物理核 / 24 线程） |
+| 内存 | 31 GB（WSL 可用约 30 GB） |
+| OS | WSL2 Ubuntu 24.04 |
+| PHP | 8.3.6 CLI |
+| 扩展 | `event` 3.2.0（PECL 编译）、`sockets`、`shmop` |
+| 推流样本 | `tests/bench/samples/1080p30_4m.flv`（1080p30 / 4096 kb/s / 30 秒） |
 
-| 项 | 参考值 | 如何获取 |
-|---|---|---|
-| CPU | AMD Ryzen 9 9900X（12C/24T） | `Get-CimInstance Win32_Processor \| Select Name,NumberOfCores,NumberOfLogicalProcessors` |
-| 内存 | 63.6 GB | `(Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory/1GB` |
-| OS | Windows | `(Get-CimInstance Win32_OperatingSystem).Caption` |
-| PHP | 8.4.25 NTS | `php -v` |
-| ffmpeg | 7.1 | `ffmpeg -version` |
+### 1.2 安装依赖
 
-脚本会自动把这些写入结果 JSON 的 `host` 字段。
+```bash
+# PHP 扩展（Ubuntu 无 php-event 包，需 PECL 编译）
+sudo apt-get install -y php8.3-cli php8.3-dev php8.3-sockets php8.3-shmop \
+    libevent-dev unzip build-essential ffmpeg
+sudo pecl install event      # 编译 event 3.2.0
+echo "extension=event.so" | sudo tee /etc/php/8.3/cli/conf.d/20-event.ini
 
-### 1.2 安装 `event` 扩展（Windows 必须）
-
-**为什么必须**：默认 `select` 事件循环在约 253 连接后**整个进程卡死**
-（不是拒绝连接，是事件循环停摆，连 HTTP API 都不响应）。
-
-```powershell
-# 下载（注意必须匹配 PHP 版本与线程模型）
-# 8.4 NTS x64 → php_event-3.2.0-8.4-nts-vs17-x64.zip
-# https://downloads.php.net/~windows/pecl/releases/event/3.2.0/
-
-# 解压后：
-#   php_event.dll  → <PHP安装目录>\ext\
-#   pthreadVC2.dll → <PHP安装目录>\        （与 php.exe 同级）
+# 验证
+php -m | grep -E 'event|sockets|shmop'
 ```
 
-```ini
-; php.ini —— 顺序不能反，php_event.dll 直接链接 php_sockets.dll
-extension=sockets
-extension=event
-extension=shmop        ; 改版后推流写入 shm 帧总线，压测也依赖
-```
+### 1.3 srs-bench 工具（拉流压测）
 
-> sockets 是 event 扩展的加载依赖，与业务是否使用 UDP 组播无关（组播已移除）。
-> 压测脚本 `Start-BenchServer` 会用 `-d extension=...` 显式加载这三项，
-> php.ini 里即使没启用也能跑。
+工具二进制已放在 `tests/bench/tools/st-load/objs/`：
 
-验证：
+| 文件 | 用途 |
+|---|---|
+| `sb_rtmp_load` | 拉流压测（本流程使用） |
+| `sb_rtmp_load_fast` | 快速拉流变体 |
+| `sb_rtmp_publish` | 推流（**不适用**，见 RESULTS.md「已弃用的压测工具」） |
 
-```powershell
-php -d extension=sockets -d extension=event -d extension=shmop -r "echo phpversion('event'), PHP_EOL;"
-# 应输出 3.2.0
-```
+如需重新编译（老代码在新 gcc 下需两处修补）：
 
-> **不要用 `ev`**：`ev`（libev）在 Windows 上能加载、定时器正常，
-> 但监视 socket 时报 `Libev error(10038)` = `WSAENOTSOCK`。
-> PHP stream 的 `(int)$stream` 是内部 fd 编号，不是 WinSock `SOCKET` 句柄。
-> `event` 自带 `EventUtil::getSocketFd()` 做转换，所以能用。
-
-### 1.3 安装 rtmpstress（拉流压测）
-
-```powershell
-# https://github.com/wenshui2008/rtmpstress/blob/master/dist/rtmpstress.exe
-# 放到以下任一位置：
-#   1. PATH 中
-#   2. 设置环境变量 RTMPSTRESS=C:\path\to\rtmpstress.exe
-#   3. tests\bench\tools\rtmpstress.exe
+```bash
+export http_proxy=http://<host>:<port> https_proxy=http://<host>:<port>
+git clone -b master https://github.com/ossrs/srs-bench.git && cd srs-bench
+# 1) configure 里给 http-parser 的 Makefile 去掉 -Werror
+sed -i '/CFLAGS_FAST =.*CFLAGS_DEBUG/a\        $SED "s/-Werror//g" Makefile &&' configure
+find . -type f \( -name "*.sh" -o -name "configure" \) -exec sed -i 's/\r$//' {} \;
+./configure && make -j4
+# 2) 若 htl_core_log.cpp 报 localtime 未声明，加 #include <ctime>
 ```
 
 ### 1.4 生成测试样本
 
-```powershell
-.\tests\bench\gen_samples.ps1
+```bash
+# 1080p30 / 4096 kb/s / 30 秒
+ffmpeg -f lavfi -i testsrc2=size=1920x1080:rate=30 -f lavfi -i sine=frequency=440 \
+    -t 30 -c:v libx264 -preset veryfast -b:v 4096k -c:a aac -b:a 128k \
+    tests/bench/samples/1080p30_4m.flv
 ```
-
-生成 `samples/1080p30_4m.flv`（1920×1080, 30fps, 4096 kb/s, H.264 + AAC 128k）。
-
-**为什么用 `-c copy` 推流**：静态样本循环推流不重编码，
-推流端 CPU 占用极低，测出的负载几乎全部来自服务端。
-如果用 `-re -i x.mp4 -c:v libx264` 实时编码，推流端自己会占 1~2 核，
-污染测量结果。
 
 ### 1.5 确认测试机没有其他重负载
 
-```powershell
-(Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor | Where-Object Name -eq '_Total').PercentProcessorTime
+```bash
+uptime          # load average 应接近 0
+free -h         # 可用内存充足
+ps aux --sort=-%cpu | head -10
 ```
 
-建议 < 20%。脚本会在每次采样时记录 `sys%`（系统总占用），
-事后可判断某次数据是否受环境干扰。
+## 二、执行步骤
 
----
+### 2.1 推流容量（ingest 进程数扫描）
 
-## 二、测试场景
+```bash
+cd /mnt/f/work-data/media-server
 
-| 场景 | 脚本 | 目的 |
-|---|---|---|
-| S1 时延 | `s1_latency.ps1` | 帧级转发延迟 |
-| S2 拉流并发（单档） | `s2_pull.ps1` | 某一档的绝对表现与稳定性 |
-| S3 推流并发（单档） | `s3_push.ps1` | 某一档的绝对表现与稳定性 |
-| S4 逐级加压 | `s4_ramp.ps1` | **找容量拐点（主要依据）** |
-| S5 混合推拉 | `s5_mixed.ps1` | 推拉共存时的相互影响 |
-
-### 2.1 为什么 S4（逐级加压）是容量判定的主要依据
-
-单点测试看不出容量拐点。举例：
-
-- 只测 800 路：`select` 直接卡死，看不出「200 是好的、300 是死的」
-- 只测 200 路：`event` 只用 24% CPU，看不出上限在哪
-
-逐级加压能看到 **CPU 随路数的增长曲线** 与 **从哪一档开始劣化**。
-
-### 2.2 为什么必须测 S5（混合）
-
-单测推流或单测拉流都会**低估**真实负载：
-
-| 项 | 推流 | 拉流 |
-|---|---|---|
-| 主要开销 | FLV 解析 + GOP 缓存 | FLV 封包 + 写 socket |
-| 内存 | 1.17 MB/路 | 36 KB/连接 |
-| 瓶颈 | CPU（单核） | CPU（单核） |
-
-两者 CPU 是**叠加**的，但内存与延迟的影响需要实测。
-
----
-
-## 三、执行步骤
-
-### 3.1 单场景：逐级加压
-
-```powershell
-# 拉流：100 → 1000
-.\tests\bench\s4_ramp.ps1 -Scenario pull -EventLoop event -Steps 100,200,400,600,800,1000 -SecondsPerStep 40 -WarmupSeconds 15
-
-# 推流：100 → 1200
-.\tests\bench\s4_ramp.ps1 -Scenario push -EventLoop event -Steps 100,200,400,600,800,1000,1200 -SecondsPerStep 40 -WarmupSeconds 20
-
-# select 对照（只测到 300，超过会卡死）
-.\tests\bench\s4_ramp.ps1 -Scenario pull -EventLoop select -Steps 100,200,300
-.\tests\bench\s4_ramp.ps1 -Scenario push -EventLoop select -Steps 100,200,300
+# ingest=8，每个 ffmpeg 400 路，爬坡到饱和（max 8000）
+MP_CPU_AFFINITY=1 bash tests/bench/ramp_push_linux.sh 8 400 8000 400
 ```
 
-**参数说明**：
+脚本流程：投递一批 → 等实际注册数达标 → 固定 5s 窗口采样 CPU →
+平均 CPU 连续 ≥80% 维持 30s 判定饱和 → 停止加压 → 稳态 40s（同时测吞吐）。
 
-| 参数 | 含义 | 建议值 |
-|---|---|---|
-| `-SecondsPerStep` | 每档采样时长 | 40s（至少包含 4 个采样点） |
-| `-WarmupSeconds` | 每档预热时长 | 拉流 15s，推流 20s（推流建立更慢） |
-| `-Steps` | 档位列表 | 相邻档位差距 ≤ 2 倍 |
+**关键**：每个 ffmpeg 进程 400 路最佳。推到 800 路时 `use_fifo` 创建的
+FIFO 线程过多，客户端调度成为瓶颈（吞吐只有 67-83%）。
 
-### 3.2 混合推拉
+### 2.2 拉流容量（play 进程数扫描）
 
-```powershell
-.\tests\bench\s5_mixed.ps1 -EventLoop event `
-    -Matrix '50/500','100/500','200/500','500/500','500/200','500/100','500/50' `
-    -SecondsPerCase 45 -WarmupSeconds 25
+```bash
+# play=8，固定 6000 路，2 个 sb_rtmp_load 进程
+bash tests/bench/hold_pull.sh 8 6000 60 2
 ```
 
-**矩阵设计逻辑**（两个方向各测一遍，才能分离推流与拉流的贡献）：
+脚本流程：启动服务 → 1 路 ffmpeg 推流作源 → N 个 `sb_rtmp_load` 拉流 →
+等建满 → 稳态每 10s 采样 CPU 与连接保持率。
 
-| 方向 | 用例 | 目的 |
-|---|---|---|
-| 固定拉流，推流递增 | 50/500 → 500/500 | 推流的边际成本 |
-| 固定推流，拉流递减 | 500/500 → 500/50 | 拉流的边际成本 |
+### 2.3 不绑核对照
 
-### 3.3 时延
+去掉 `MP_CPU_AFFINITY=1` 即为不绑核（由 OS 调度）。用于对比绑核收益，
+或进程数超过物理核数时的场景。
 
-```powershell
-.\tests\bench\s1_latency.ps1 -EventLoop event -Samples 10 -WarmupSeconds 15
-```
+### 2.4 超载判定（重要）
 
-### 3.4 超载判定（可选但推荐）
+**CPU 到 100% 只是容量边界，不等于超载。** 真正超载看延迟与保持率：
 
-CPU 到 100% 只说明单核时间用完，是**容量边界**。
-是否**超载**要看有没有排队 —— 在负载下测新连接的首帧延迟：
+- 连接保持率掉出 100%
+- 新连接首帧延迟劣化（如 8ms → 1000ms）
+- 出现 `Connection reset by peer` / PHP 内存不足
 
-```
-负载 0    → 延迟 −14 ms
-负载 500  → 延迟   8 ms   ← 仍健康
-负载 1000 → 延迟 1023 ms  ← 已超载（排队）
-```
+## 三、指标口径
 
-方法：在当前负载下另起一路拉流，读它首帧的 `pts_time`，
-与推流端最新 PTS 相减（见 `s1_latency.ps1` 的实现）。
+### 3.1 CPU：进程自身，不是系统
 
----
-
-## 四、指标口径
-
-### 4.1 CPU：进程自身，不是系统
-
-```powershell
-$cpu0 = $Process.TotalProcessorTime.TotalSeconds   # 该进程累计 CPU 时间
-...
-($Process.TotalProcessorTime.TotalSeconds - $cpu0) / $wall * 100
+```bash
+# proc_stats.sh 读 /proc/<pid>/stat 的 utime+stime
+cpu_seconds=$(awk '{print ($14+$15)/100}' /proc/<pid>/stat)
+# 差分：Δcpu_seconds / Δwall * 100
 ```
 
 - `100%` = 用满 **1 个核**
 - **只统计该进程**，与机器上其他程序无关
-- 同时记录 `sys%`（系统总占用），用于判断环境干扰
+- 必须用**固定窗口差分**（先读基线 → sleep 固定时长 → 再读），
+  否则中间插入的等待时间会污染计算（曾出现 3685% 的虚高）
 
-**为什么这样算**：单线程事件循环只用一个核，
-如果用「系统总占用」，在 24 核机器上 100% 会被稀释成 4%，看不出问题。
+**为什么按进程算**：单线程事件循环只用一个核；用「系统总占用」时，
+24 核机器上 100% 会被稀释成 4%，看不出问题。
 
-### 4.2 内存：RSS
+### 3.2 内存：RSS
 
-`WorkingSet64`，单位 MB。用绝对值而不是百分比，避免受机器内存大小影响。
+读 `/proc/<pid>/status` 的 `VmRSS`，单位 KB。用绝对值而非百分比。
 
-### 4.3 连接保持率
+### 3.3 连接保持率
 
-`实际保持数 / 目标数`。目标是 100%。
+`实际保持数 / 目标数`，目标 100%。
 
-### 4.4 时延：PTS 对齐（⚠️ 精度不足）
+- 推流：服务端日志 `grep -c "add publisher"`
+- 拉流：admin API `getPlayStreamCount`
+
+> 高并发推流时 admin API 可能返回空（notify 广播淹没同步查询），
+> 推流计数改用服务端日志更可靠。
+
+### 3.4 吞吐（核心指标）
+
+**为什么必须测**：注册成功 ≠ 数据流转。曾出现"4800 路注册成功但吞吐只有
+理论值 5%"的假象——`shm` 段数触顶后连接还在，数据完全写不进去。
+
+**测量方法**：读回环接口的字节计数，按整个稳态周期的累计值计算：
+
+```bash
+# 推流：读 lo 的 rx_bytes（服务端接收）
+# 拉流：读 lo 的 tx_bytes（服务端发送）
+b0=$(cat /sys/class/net/lo/statistics/rx_bytes); t0=$(date +%s%N)
+sleep $STEADY_SEC
+b1=$(cat /sys/class/net/lo/statistics/rx_bytes); t1=$(date +%s%N)
+# 吞吐 = (b1-b0)*8 / (t1-t0)，单位 bps
+```
+
+**关键**：
+- 必须用**累计平均**，不能用 1 秒瞬时采样——会撞上 GOP 突发导致
+  达成率虚高到 118%
+- 必须记录**真实墙钟耗时**（`date +%s%N`），不能假设 `sleep 1` 正好 1 秒
+- **口径差异（未完全解决）**：回环字节数比 ffmpeg 自报的 FLV 输出码率
+  高约 3-5%。单路 60 秒受控实验：
+
+  | 口径 | 值 |
+  |---|---|
+  | 回环 `lo` 字节 | 4.3808 Mbps |
+  | ffmpeg 自报 FLV 输出 | 4.1645 Mbps |
+  | 差 | +5.19% |
+
+  已排除回环双计（只读 `rx_bytes` 单侧）、TCP/IP 头（MSS 65KB，约 0.06%）、
+  chunk 头（ffmpeg 推流用默认 128B chunk，约 1%）、muxing overhead（0.26%）。
+  **剩余约 4% 尚未定位**。因此测出的"达成率"可能略超 100%，
+  应把它当作口径差异，用**实测 Gbps 绝对值**作为能力指标。
+
+### 3.5 时延：PTS 对齐（⚠️ 精度不足）
 
 推流端与拉流端各输出「帧 PTS + 当时墙钟」，对同一 PTS 取墙钟差。
 
@@ -220,11 +191,11 @@ $cpu0 = $Process.TotalProcessorTime.TotalSeconds   # 该进程累计 CPU 时间
 | 推流 | `-progress <file>`，**不加** `-copyts` | `out_time_us` 才是原始 PTS |
 | 拉流 | `-vf showinfo`，**必须加** `-copyts` | `pts_time` 才是原始 PTS |
 
-`-progress` 与 `showinfo` 对 `-copyts` 的反应**相反**。这是踩过的坑：
+`-progress` 与 `showinfo` 对 `-copyts` 的反应**相反**。踩过的坑：
 不加对参数，拉流端 PTS 从 0 开始，与推流端永远对不上，
 算出的"延迟"是推流已运行的时长（实测 30 秒）。
 
-**⚠️ 当前方法的精度限制**：
+**⚠️ 精度限制**：
 
 | 限制 | 影响 |
 |---|---|
@@ -234,112 +205,62 @@ $cpu0 = $Process.TotalProcessorTime.TotalSeconds   # 该进程累计 CPU 时间
 | 出现负值 | 物理不可能，说明噪声已覆盖真实值 |
 
 **因此这组数据只能用于检测数量级劣化**（如 8ms → 1023ms 的排队现象），
-**不能用于对比细微差异**（如 event 与 select 的 8ms 差距）。
+**不能用于对比细微差异**。
 
-需要更精确数据时，应改为：同一进程内同时标记两端到达时刻、
-用 `hrtime()` 而非解析日志、多次测量取分布。
+## 四、数据采集与校验
 
----
+### 4.1 必须校验的三件事
 
-## 五、数据采集与校验
+1. **连接确实建满**：推流数 vs 目标数、拉流保持率
+2. **CPU 计算窗口干净**：采样窗口内不能夹等待
+3. **服务端无异常**：`grep -iE "error|warn|fatal"` 服务端日志
 
-### 5.1 自动采集
+### 4.2 结果落盘
 
-脚本每档自动记录：
+`tests/bench/results/*.json`（历史结果），新结果直接记录进 RESULTS.md。
 
-| 字段 | 来源 |
-|---|---|
-| `svcCpu` | 服务进程 `TotalProcessorTime` 增量 |
-| `sysCpu` | `Win32_PerfFormattedData_PerfOS_Processor` |
-| `wsMB` | 服务进程 `WorkingSet64` |
-| `pushCount` / `pullCount` | 管理 API |
-| `lowFps` | 管理 API 返回的 `videoFps < 25` 路数 |
-| `probeLatencyMs` | 探针流 PTS 差 |
+## 五、常见问题
 
-### 5.2 必须校验的三件事
+### 5.1 建连慢（几路/秒）
 
-| 校验项 | 方法 | 不合格表现 |
-|---|---|---|
-| 流真的在走 | `listPushStream` 的 `videoFps == 30` | fps 掉到 0 或 < 25 |
-| 码率正常 | `bytesReadRate ≈ 524 KB/s`（4 Mbps） | 明显偏低 |
-| 事件循环没卡死 | API 连续 2 次无响应即终止 | `active = -1` |
+ffmpeg tee 默认单线程串行建连。加 `-use_fifo 1`（已内置在脚本）。
 
-**不加校验的风险**：推流端 ffmpeg 可能启动失败或推流中断，
-此时服务端 CPU 很低，看起来"容量很大"，实际什么都没测到。
+### 5.2 某个 slave 失败拖垮整个 tee
 
-### 5.3 结果落盘
+加 `onfail=ignore`（已内置）：`[f=flv:onfail=ignore]rtmp://...`。
 
-每次运行写入 `tests/bench/results/<scenario>_<loop>_<timestamp>.json`，
-含 `host` 字段记录机器信息。这些文件已 gitignore。
+### 5.3 PHP 内存不足
 
----
+高并发推流时 `TcpConnection` 接收缓冲积压，1G 限制会爆。
+压测启动脚本已设为 4G。
 
-## 六、常见问题
+### 5.4 文件描述符不足
 
-### 6.1 推流 1000 路时报「文件名或扩展名太长」
+WSL 默认 `ulimit -n 1024`。压测脚本启动前已 `ulimit -n 65536`。
 
-Windows 命令行长度上限约 32KB。`s4_ramp.ps1` 与 `s5_mixed.ps1` 已按 250 路分段，
-每段一个 ffmpeg 进程。如果用 `tee` 一次推 1000 路就会超限。
+### 5.5 CPU 数据虚高（如 3685%）
 
-### 6.2 select 循环卡死
+采样基线与读值之间夹了等待（建连等待），却除以固定窗口长度。
+修复方法：采样前重置基线，只算固定窗口内的增量。
 
-预期行为（`FD_SETSIZE=256` 位图溢出）。装 `event` 扩展解决。
-脚本会自动检测并提前退出，不会挂死。
+### 5.6 绑核在进程数超过物理核时不生效
 
-### 6.3 时延出现负值
+`physical_cpu_cores()` 只有 12 个物理核代表线程。已修复为
+`index %= count($cores)` 循环复用（20 进程 → 每核 1-2 个）。
 
-不是错误。PTS 以帧为粒度（33ms），`-progress` 以 20ms 为粒度，
-两者叠加产生 ±30ms 抖动。真实延迟落在 `[0, 40ms]`，即 1 帧以内。
+## 六、快速复现清单
 
-### 6.4 数据抖动大
-
-检查 `sys%`。如果测试机被其他程序占用，服务进程拿不到 CPU，
-`svc%` 会偏低、延迟会偏高。建议测试期间关闭其他重负载程序。
-
-### 6.5 与其他实现对比时注意
-
-**不同实现的绝对数值不可直接比较**，原因：
-
-| 差异 | 影响 |
-|---|---|
-| 不同 CPU 核数 / 虚拟机 vs 物理机 | CPU 占用百分比不可比 |
-| 编码推流 vs `-c copy` | 推流端开销不同 |
-| 端到端延迟（含编码/播放缓冲）vs 帧级转发延迟 | 口径完全不同 |
-| 不同语言 / 不同并发模型 | 架构差异客观存在 |
-
-**有意义的对比**：
-1. 改造前后自身对比（同机、同脚本）
-2. `select` vs `event` 对比
-3. 为多进程架构规划进程数
-
----
-
-## 七、快速复现清单
-
-```powershell
+```bash
 # 0. 前置检查
-php -d extension=sockets -d extension=event -d extension=shmop -r "echo phpversion('event');"   # 应输出 3.2.0
-ffmpeg -version                                                              # 应有输出
-$env:RTMPSTRESS = "$env:TEMP\rtmpstress\rtmpstress.exe"                       # 或放进 PATH
+php -m | grep -E 'event|sockets|shmop'
 
-# 1. 生成样本
-.\tests\bench\gen_samples.ps1
+# 1. 推流（ingest=8，每 ffmpeg 400 路）
+cd /mnt/f/work-data/media-server
+MP_CPU_AFFINITY=1 bash tests/bench/ramp_push_linux.sh 8 400 8000 400
 
-# 2. 拉流（event）
-.\tests\bench\s4_ramp.ps1 -Scenario pull -EventLoop event -Steps 100,200,400,600,800,1000
+# 2. 拉流（play=8，固定 6000 路）
+bash tests/bench/hold_pull.sh 8 6000 60 2
 
-# 3. 推流（event）
-.\tests\bench\s4_ramp.ps1 -Scenario push -EventLoop event -Steps 100,200,400,600,800,1000,1200
-
-# 4. 拉流 / 推流（select 对照，只到 300）
-.\tests\bench\s4_ramp.ps1 -Scenario pull -EventLoop select -Steps 100,200,300
-.\tests\bench\s4_ramp.ps1 -Scenario push -EventLoop select -Steps 100,200,300
-
-# 5. 混合
-.\tests\bench\s5_mixed.ps1 -Matrix '50/500','100/500','200/500','500/500','500/200','500/100','500/50'
-
-# 6. 时延
-.\tests\bench\s1_latency.ps1 -EventLoop event -Samples 10
+# 3. 不绑核对照（去掉 MP_CPU_AFFINITY）
+bash tests/bench/ramp_push_linux.sh 8 400 8000 400
 ```
-
-总耗时约 40 分钟（每档 40s + 预热 + 清理）。
