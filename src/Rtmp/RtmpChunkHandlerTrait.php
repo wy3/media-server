@@ -15,7 +15,18 @@ trait RtmpChunkHandlerTrait
 {
 
     /**
+     * 解析缓冲区里的 chunk 流，直到数据不足或全部处理完。
      *
+     * 与早期实现（每次递归一层处理一个 chunk）相比：
+     *  - 迭代推进，不再为每个 chunk 递归一层（chunk=128 时一帧 55 层）；
+     *  - basic header 只解析一次（不再 tag/readTinyInt/rollBack 探测后再读一遍）；
+     *  - type-3 续传走快速路径：只有一个 basic header，不必重建 message header；
+     *  - basic header 长度按真实编码形式计算（0 → 2 字节，1 → 3 字节，其它 → 1 字节），
+     *    修掉旧实现把 `$csId` 当下标查 `BASE_HEADER_SIZES` 导致的「多等 1~3 字节」。
+     *
+     * 数据不足时回滚尚未消费完的 chunk 头并直接返回，等下一次 TCP 数据到达后接着解析。
+     *
+     * @return void
      */
     public function onChunkData(): void
     {
@@ -24,89 +35,118 @@ trait RtmpChunkHandlerTrait
          */
         $stream = $this->buffer;
 
-        switch ($this->chunkState) {
-            case RtmpChunk::CHUNK_STATE_BEGIN:
-                if ($stream->has(1)) {
-
-                    $stream->tag();
-                    $header = $stream->readTinyInt();
-                    $stream->rollBack();
-
-                    $chunkHeaderLen = RtmpChunk::BASE_HEADER_SIZES[$header & 0x3f] ?? 1; //base header size
-                    //logger()->info('base header size ' . $chunkHeaderLen);
-                    $chunkHeaderLen += RtmpChunk::MSG_HEADER_SIZES[$header >> 6]; //messaege header size
-                    //logger()->info('base + msg header size ' . $chunkHeaderLen);
-                    //base header + message header
-                    $this->chunkHeaderLen = $chunkHeaderLen;
-                    $this->chunkState = RtmpChunk::CHUNK_STATE_HEADER_READY;
-
-                } else {
-                    break;
-                }
-            case RtmpChunk::CHUNK_STATE_HEADER_READY:
-                if ($stream->has($this->chunkHeaderLen)) {
-                    //get base header + message header
-                    $header = $stream->readTinyInt();
-                    $fmt = $header >> 6;
-                    switch ($csId = $header & 0x3f) {
-                        case 0:
-                            $csId = $stream->readTinyInt() + 64;
-                            break;
-                        case 1:
-                            //小端
-                            $csId = 64 + $stream->readInt16LE();
-                            break;
-                    }
-
-                    //logger()->info("header ready fmt {$fmt}  csid {$csId}");
-                    //找出当前的流所属的包
-                    if (!isset($this->allPackets[$csId])) {
-                        logger()->info("new packet csid {$csId}");
-                        $p = new RtmpPacket();
-                        $p->chunkStreamId = $csId;
-                        $p->baseHeaderLen = RtmpChunk::BASE_HEADER_SIZES[$csId] ?? 1;
-                        $this->allPackets[$csId] = $p;
-                    } else {
-                        //logger()->info("old packet csid {$csId}");
-                        $p = $this->allPackets[$csId];
-                    }
-
-                    //set fmt
-                    $p->chunkType = $fmt;
-                    //更新长度数据
-                    $p->chunkHeaderLen = $this->chunkHeaderLen;
-
-                    //base header 长度不变
-                    //$p->baseHeaderLen = RtmpPacket::$BASEHEADERSIZE[$csId] ?? 1;
-                    $p->msgHeaderLen = $p->chunkHeaderLen - $p->baseHeaderLen;
-
-                    //logger()->info("packet chunkheaderLen  {$p->chunkHeaderLen}  msg header len {$p->msgHeaderLen}");
-                    //当前包
-                    $this->currentPacket = $p;
-                    $this->chunkState = RtmpChunk::CHUNK_STATE_CHUNK_READY;
-
-                    if ($p->chunkType === RtmpChunk::CHUNK_TYPE_3) {
-                        //直接进入判断是否需要读取扩展时间戳的流程
-                        $p->state = RtmpPacket::PACKET_STATE_EXT_TIMESTAMP;
-                    } else {
-                        //当前包的状态初始化
-                        $p->state = RtmpPacket::PACKET_STATE_MSG_HEADER;
-
-                    }
-                } else {
-                    break;
-                }
-            case RtmpChunk::CHUNK_STATE_CHUNK_READY:
+        while (true) {
+            // 上一条 chunk 的 message header 已解析，只差 payload
+            if ($this->chunkState === RtmpChunk::CHUNK_STATE_CHUNK_READY) {
                 if (false === $this->onPacketHandler()) {
-                    break;
+                    return;
                 }
-            default:
-                //跑一下看看剩余的数据够不够
-                $this->onChunkData();
-                break;
+                continue;
+            }
+
+            //------------------- basic header（fmt + csid）-------------------
+            if (!$stream->has(1)) {
+                return;
+            }
+
+            $header = $stream->readTinyInt();
+            $fmt = $header >> 6;
+            $csId = $header & 0x3f;
+            $baseHeaderLen = 1;
+
+            if ($csId < 2) {
+                // 0 / 1 是「扩展 basic header」标记，需再读 1 / 2 字节
+                $need = $csId === 0 ? 1 : 2;
+                if (!$stream->has($need)) {
+                    // 头部不完整，等下一个数据包；把已读的字节还回去
+                    $stream->skip(-1);
+                    return;
+                }
+                if ($csId === 0) {
+                    $csId = 64 + $stream->readTinyInt();
+                    $baseHeaderLen = 2;
+                } else {
+                    //小端
+                    $csId = 64 + $stream->readInt16LE();
+                    $baseHeaderLen = 3;
+                }
+            }
+
+            //------------------- type-3 续传快速路径 -------------------
+            // 默认 128B chunk 下一个 7KB 消息 = 1 个头 + 54 个 type-3，
+            // 这里跳过「找包 → 重建 message header → 状态机分发」的整条链路。
+            if ($fmt === RtmpChunk::CHUNK_TYPE_3) {
+                $p = $this->allPackets[$csId] ?? null;
+                if (
+                    $p !== null
+                    && $p->bytesRead > 0               // 必须是「已开始的 message」的续传
+                    && $p->bytesRead < $p->length
+                    && $p->bytesRead % $this->inChunkSize === 0   // 必须落在 chunk 边界
+                ) {
+                    $remain = $p->length - $p->bytesRead;
+                    $size = $remain < $this->inChunkSize ? $remain : $this->inChunkSize;
+
+                    $hasExtTimestamp = $p->timestamp === RtmpPacket::MAX_TIMESTAMP;
+                    $need = $hasExtTimestamp ? $size + 4 : $size;
+                    if (!$stream->has($need)) {
+                        $stream->skip(-$baseHeaderLen);
+                        return;
+                    }
+                    if ($hasExtTimestamp) {
+                        $stream->readInt32();
+                        $p->hasExtTimestamp = true;
+                    }
+
+                    $p->payload .= $stream->readRaw($size);
+                    $p->bytesRead += $size;
+                    $p->chunkType = RtmpChunk::CHUNK_TYPE_3;
+                    $p->state = RtmpPacket::PACKET_STATE_PAYLOAD;
+
+                    if ($p->bytesRead === $p->length) {
+                        // 消息组装完成，交给业务层
+                        $this->currentPacket = $p;
+                        $this->chunkState = RtmpChunk::CHUNK_STATE_BEGIN;
+                        $this->rtmpHandler($p);
+                        $p->free();
+                    }
+                    continue;
+                }
+            }
+
+            //------------------- message header -------------------
+            $msgHeaderLen = RtmpChunk::MSG_HEADER_SIZES[$fmt];
+            if ($msgHeaderLen > 0 && !$stream->has($msgHeaderLen)) {
+                $stream->skip(-$baseHeaderLen);
+                return;
+            }
+
+            //找出当前的流所属的包
+            $p = $this->allPackets[$csId] ?? null;
+            if ($p === null) {
+                logger()->info("new packet csid {$csId}");
+                $p = new RtmpPacket();
+                $p->chunkStreamId = $csId;
+                $this->allPackets[$csId] = $p;
+            }
+
+            //set fmt
+            $p->chunkType = $fmt;
+            $p->baseHeaderLen = $baseHeaderLen;
+            //更新长度数据
+            $p->chunkHeaderLen = $baseHeaderLen + $msgHeaderLen;
+            $p->msgHeaderLen = $msgHeaderLen;
+
+            $this->currentPacket = $p;
+            $this->chunkState = RtmpChunk::CHUNK_STATE_CHUNK_READY;
+
+            if ($p->chunkType === RtmpChunk::CHUNK_TYPE_3) {
+                //直接进入判断是否需要读取扩展时间戳的流程
+                $p->state = RtmpPacket::PACKET_STATE_EXT_TIMESTAMP;
+            } else {
+                //当前包的状态初始化
+                $p->state = RtmpPacket::PACKET_STATE_MSG_HEADER;
+            }
         }
-
-
     }
 
 

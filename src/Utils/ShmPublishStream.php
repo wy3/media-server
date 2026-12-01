@@ -40,10 +40,14 @@ final class ShmPublishStream implements PublishStreamInterface
 
     public function __construct(
         private readonly string $path,
-        private readonly int $frameSlots = 0,   // 0=SharedMemoryFrameBus 内部默认
-        private readonly int $dataKb = 0
+        private readonly array $shmLayout = []   // control 下发的 shm 布局（arena 槽位），空 = 单流段
     ) {
-        $this->seg = new SharedMemoryFrameBus($path, $frameSlots, $dataKb, false);
+        $this->seg = new SharedMemoryFrameBus(
+            $path, 0, 0, false,
+            isset($shmLayout['arena']) ? (int)$shmLayout['arena'] : -1,
+            isset($shmLayout['slot']) ? (int)$shmLayout['slot'] : -1,
+            isset($shmLayout['slotsPerArena']) ? max(1, (int)$shmLayout['slotsPerArena']) : 0
+        );
     }
 
     public function getPublishPath(): string { return $this->path; }

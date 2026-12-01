@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace MediaServer\Rtmp;
 
-use Workerman\Timer;
-
 /**
  * Class RtmpStream
  * @package MediaServer\Rtmp
@@ -75,21 +73,6 @@ trait RtmpTrait
 
             if ($this->publishStreamId > 0) {
                 $this->onDeleteStream(['streamId' => $this->publishStreamId]);
-            }
-
-            if ($this->pingTimer) {
-                Timer::del($this->pingTimer);
-                $this->pingTimer = null;
-            }
-
-            if ($this->videoFpsCountTimer) {
-                Timer::del($this->videoFpsCountTimer);
-                $this->videoFpsCountTimer = null;
-            }
-
-            if ($this->dataCountTimer) {
-                Timer::del($this->dataCountTimer);
-                $this->dataCountTimer = null;
             }
         }
 

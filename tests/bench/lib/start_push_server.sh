@@ -15,6 +15,8 @@ export MP_REGISTRY_DB=/tmp/push_reg.db
 export MP_INGEST_RTMP_PORT="$PUSH_PORT"
 export MP_REGISTRY_PORT="$REG_PORT"
 export MP_REGISTRY_CLIENT_ADDR="127.0.0.1:$REG_PORT"
+# arena 多流共段：每段 64 路，shm 段数从「流数」降到「流数/64」，绕开 shmmni=4096
+export MP_SHM_SLOTS_PER_ARENA="${MP_SHM_SLOTS_PER_ARENA:-64}"
 setsid nohup php -d memory_limit=4G start.php start > /tmp/push_server.log 2>&1 < /dev/null &
 sleep 3
 # 输出就绪状态

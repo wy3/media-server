@@ -32,6 +32,8 @@ final class IngestProcess
             );
             MediaServer::enableIngestRole();
             MediaServer::setRegistryClient(new StreamRegistryClient($registryAddr, 'ingest'));
+            // 连接级 Timer 合并：统计 / ping / fps 探测全部走全局 Timer（每连接 0 个）
+            MediaServer::enableConnectionTimers();
             \MediaServer\Recorder\RecorderManager::$enabled = false;
 
             \MediaServer\Admin\AdminAuth::$startTime = timestamp();

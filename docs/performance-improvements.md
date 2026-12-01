@@ -1,5 +1,18 @@
 # 压测发现的瓶颈与改进方案
 
+> **✅ 已于 2026-12-01 落地并验证（方案一 arena + 方案 2.2 chunk 解析 + 方案六 Timer）**：
+>
+> | 方向 | 路数 | CPU | 实测吞吐 | 说明 |
+> |---|---|---|---|---|
+> | 推流（优化前基线） | 4000 | 93.4% | 17.28 Gbps | shmmni=4096 触顶 |
+> | **推流（优化后）** | **6400** | **60.9%** | **26.99 Gbps** | 100 个 shm 段，达成率 101% |
+> | 拉流 | 6000 | 21-22% | 25.69 Gbps | 未饱和 |
+>
+> 容量提升 1.6 倍、吞吐提升 56%、CPU 从 93% 降到 61%，`shmmni` 硬上限不再触顶。
+> 详细实测见 [tests/bench/RESULTS.md](../tests/bench/RESULTS.md)。
+>
+> 以下为原始分析（保留推演过程）。
+
 基于 2026-11-30 / 12-01 的压测结果（WSL2，ingest=8 / play=8，1080p30 4.151 Mbps）：
 
 | 方向 | 路数 | CPU | 实测吞吐 | 主要限制 |
@@ -66,6 +79,27 @@ arena #1: [流N+1 槽]...
 仅把 `SEQ_SLOT_SIZE` 从 64 KB 降到 16 KB、GOP 环从 2 MB 降到 1 MB，
 每段从 2.26 MB 降到 ~1.1 MB。**这不解决段数上限**，只省内存
 （4000 路从 8.8 GB 降到 4.3 GB）。可作为过渡。
+
+### ✅ 实施记录（2026-12-01，方案 B：control 集中分配）
+
+实际按上表「改动点」全部落地，注册协议 v5：`publish.req` 回复新增
+`shm: {arena, slot, slotsPerArena}`，经 `notify.publish` / `subscribe.req`
+回复透传给 play/record。槽位由 control 集中分配与回收，并持久化到 SQLite
+`arenas` 表（崩溃恢复）。
+
+**开关**：环境变量 `MP_SHM_SLOTS_PER_ARENA=N`（默认 0 = 关闭，走旧单流段；
+压测脚本 `start_push_server.sh` 默认设为 64）。slot 内布局与 v4 单流段同构，
+只是所有 `shmop_*` 偏移加 `slotOffset`，`keyForArena()` 取代 `keyForPath()`。
+
+**两个易踩的坑（已修）**：
+1. `hasPublishStream()` 探测段时必须用 `keyForArena`，不能再用 `keyForPath`，
+   否则 arena 模式下 play 端永远认为流不存在 → 播放端不 startPlay、拉流无数据。
+2. `notify.hello` 快照不能预注册段：arena 布局必须由 `subscribe.req` 下发，
+   提前用空布局注册会产生 stale key，同一 path 被两个 key 重复 dispatch。
+
+**验证**：`php tests/bench/verify_shm_arena.php`（18 项：多流 slot 隔离、
+validate 防错乱、序列头隔离、GOP 覆盖、v4 回归全过）；标准 ramp_push
+6400 路 / 100 段 / 26.99 Gbps / 60.9% CPU / 0 断连。
 
 ---
 

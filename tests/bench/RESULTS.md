@@ -12,6 +12,39 @@
 > 早期单进程架构、Windows ffmpeg、rtmpstress、sb_rtmp_publish 等方案的
 > 数据已清理（结论保留在「已弃用的压测工具」一节）。
 
+## 2026-12-01 优化后（arena 多流共段 + chunk 解析 + Timer 合并）-latest
+
+在 11-30 基线上做了三项优化后重跑标准 `ramp_push_linux.sh`（ingest=8、
+每 ffmpeg 400 路、CPU 绑核、1080p30 4.151 Mbps）：
+
+| 指标 | 优化前（11-30 基线） | 优化后 | 变化 |
+|---|---|---|---|
+| 容量（饱和路数） | 4000 | **6400** | +60% |
+| shm 段数 | 4000（4096 触顶） | **100** | 不再触顶 |
+| 稳态平均 CPU | 93.4% | **60.9%** | −35% |
+| 实测吞吐 | 17.28 Gbps | **26.99 Gbps** | +56% |
+| FLV 理论值 | 16.66 Gbps | 26.65 Gbps | — |
+| 达成率 | 104% | **101%** | 口径内 |
+| 断连/错误 | — | **0 / 0** | — |
+
+**优化项**：
+1. **方案一 arena 多流共段**：`MP_SHM_SLOTS_PER_ARENA=64`，control 集中分配
+   `(arena, slot)`，段数从「流数」降到「流数/64」。绕开 `kernel.shmmni=4096`。
+2. **方案 2.2 chunk 解析**：迭代化 + basic header 单次解析 + type-3 快路径 +
+   修 `BASE_HEADER_SIZES` 语义。128B chunk 微基准 24.2→12.6 µs/帧（−48%）。
+   注：ffmpeg 实际会发 `Set Chunk Size 60000`，其 type-3 快路径不触发，
+   收益主要来自头解析合并与迭代化。
+3. **方案六 Timer 合并**：每连接 2~3 个 Timer → 全局 2 个（统计 5s + ping 1s），
+   顺带修正 `bytesReadRate` 为窗口瞬时码率。CPU 收益 <1%，主要是代码清理。
+
+**爬坡曲线（优化后）**：400 路 13.6% → 1600 路 42.3% → 3200 路 53.4% →
+6400 路 55.8%（全程未饱和到 80%，因客户端线程调度成为新瓶颈，非服务端）。
+
+正确性验证：`tests/smoke.php`（53 项）、`verify_rtmp_chunk_parse.php`（41 项）、
+`verify_shm_arena.php`（18 项）全过；300 路推拉流全量解码 0 错误。
+
+---
+
 ## Workerman 原生多进程 + CPU 绑核（WSL，最新）
 
 2026-11-30 新增。服务端从「外部多进程启动器（start_multiprocess.php）」

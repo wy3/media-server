@@ -59,8 +59,35 @@ class SharedMemoryFrameBusConsumer
     /** @var array<string, float> path => awaiting 起始时刻（等待推流开始） */
     private array $awaiting = [];
 
-    /** @var array<string, array> path => 流的 shm 布局（control 下发） */
+    /** @var array<string, array> path => 流的 shm 布局（control 下发，含 arena 槽位） */
     private array $streamShm = [];
+
+    /**
+     * 流的段定位键。arena 模式 = crc32("a{arena}:{slot}")；
+     * 单流段模式 = crc32(path)（v4 兼容）。
+     */
+    private function segmentKey(string $path): int
+    {
+        $layout = $this->streamShm[$path] ?? \MediaServer\MediaServer::getStreamShmLayout($path);
+        if (isset($layout['arena'], $layout['slot'])) {
+            return crc32('a' . $layout['arena'] . ':' . $layout['slot']);
+        }
+        return SharedMemoryFrameBus::keyForPath($path);
+    }
+
+    /**
+     * 构造该流的段访问对象（按 control 下发的布局选 arena slot 或单流段）。
+     */
+    private function openSegment(string $path): SharedMemoryFrameBus
+    {
+        $layout = $this->streamShm[$path] ?? \MediaServer\MediaServer::getStreamShmLayout($path);
+        return new SharedMemoryFrameBus(
+            $path, $this->frameSlots, $this->dataKb, false,
+            isset($layout['arena']) ? (int)$layout['arena'] : -1,
+            isset($layout['slot']) ? (int)$layout['slot'] : -1,
+            isset($layout['slotsPerArena']) ? max(1, (int)$layout['slotsPerArena']) : 0
+        );
+    }
 
     /** @var callable|null awaiting 超时/被拒时关闭该路播放（worker.php 注入） */
     private $playerCloseHandler = null;
@@ -115,10 +142,9 @@ class SharedMemoryFrameBusConsumer
             $this->handleRegistryEvent($ev);
         });
         $this->registry->onHello(function (array $paths) {
-            foreach ($paths as $p) {
-                $this->subscribed[$p] = true;
-                $this->activateStream($p, []);
-            }
+            // 快照只用于让订阅端对齐「control 侧存在哪些流」。
+            // 不预注册段/不预打开段——arena 槽位布局只能由 subscribe.req
+            // 回复下发；播放端接入时 addPlayer 会走 subscribeStream 拿布局并激活。
         });
         $this->registry->connect();
         $this->registered = true;
@@ -129,7 +155,7 @@ class SharedMemoryFrameBusConsumer
      */
     public function registerPath(string $path): void
     {
-        $key = SharedMemoryFrameBus::keyForPath($path);
+        $key = $this->segmentKey($path);
         $this->paths[$key] = $path;
     }
 
@@ -238,7 +264,7 @@ class SharedMemoryFrameBusConsumer
      */
     public function onFrame(string $path, callable $callback): void
     {
-        $key = SharedMemoryFrameBus::keyForPath($path);
+        $key = $this->segmentKey($path);
         $this->paths[$key] = $path;
         $this->callbacks[$key][] = $callback;
     }
@@ -270,12 +296,17 @@ class SharedMemoryFrameBusConsumer
      */
     private function activateStream(string $path, array $shm = []): void
     {
-        if ($shm !== []) $this->streamShm[$path] = $shm;
+        if ($shm !== []) {
+            $this->streamShm[$path] = $shm;
+            // 同步给 MediaServer：hasPublishStream 探测 arena 段、以及
+            // addShmPublishStream 构造 ShmPublishStream 时从这里取 arena 槽位
+            \MediaServer\MediaServer::setStreamShmLayout($path, $shm);
+        }
         $this->registerPath($path);
-        $key = SharedMemoryFrameBus::keyForPath($path);
+        $key = $this->segmentKey($path);
         if (!isset($this->segments[$key])) {
             try {
-                $this->segments[$key] = new SharedMemoryFrameBus($path, $this->frameSlots, $this->dataKb, false);
+                $this->segments[$key] = $this->openSegment($path);
             } catch (\RuntimeException $e) {
                 // 段还没建（publish 事件先于首帧）——pollFrames 里重试
             }
@@ -303,7 +334,7 @@ class SharedMemoryFrameBusConsumer
                 $path = (string)($ev['path'] ?? '');
                 if ($path === '') break;
                 unset($this->subscribed[$path], $this->awaiting[$path]);
-                $key = SharedMemoryFrameBus::keyForPath($path);
+                $key = $this->segmentKey($path);
                 if (isset($this->segments[$key]) || isset($this->lastReadSeq[$key])) {
                     $this->streamEnded[$key] = true;
                     foreach ($this->endCallbacks as $cb) {
@@ -315,6 +346,8 @@ class SharedMemoryFrameBusConsumer
                     }
                     unset($this->lastReadSeq[$key], $this->seqFed[$key], $this->gapWarned[$key], $this->segments[$key]);
                 }
+                unset($this->streamShm[$path]);
+                \MediaServer\MediaServer::clearStreamShmLayout($path);
                 break;
 
             case 'notify.kick':
@@ -348,7 +381,7 @@ class SharedMemoryFrameBusConsumer
             $seg = $this->segments[$key] ?? null;
             if ($seg === null) {
                 try {
-                    $this->segments[$key] = new SharedMemoryFrameBus($path, $this->frameSlots, $this->dataKb, false);
+                    $this->segments[$key] = $this->openSegment($path);
                 } catch (\RuntimeException $e) {
                     continue;
                 }
@@ -439,7 +472,7 @@ class SharedMemoryFrameBusConsumer
      */
     public function offFrame(string $path): void
     {
-        $key = SharedMemoryFrameBus::keyForPath($path);
+        $key = $this->segmentKey($path);
         unset($this->callbacks[$key], $this->segments[$key], $this->paths[$key]);
     }
 }

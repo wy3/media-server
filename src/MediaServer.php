@@ -9,6 +9,7 @@ use MediaServer\Admin\AdminAuth;
 use MediaServer\MediaReader\MediaFrame;
 use MediaServer\PushServer\PlayStreamInterface;
 use MediaServer\PushServer\PublishStreamInterface;
+use MediaServer\Rtmp\RtmpStream;
 use MediaServer\Recorder\Mp4Recorder;
 use MediaServer\Recorder\RecorderManager;
 use MediaServer\Utils\FrameBusInterface;
@@ -236,13 +237,109 @@ class MediaServer
     static public array $publishStream = [];
 
     /**
+     * 各流的 shm 布局（control 在 publish.req 回复里下发的 arena 槽位等）。
+     * ingest 写帧、play 建 ShmPublishStream 时用于定位 slot；无条目 = 单流段模式。
+     *
+     * @var array<string, array<string, mixed>>
+     */
+    static protected array $streamShmLayouts = [];
+
+    /**
+     * 缓存 control 下发的流 shm 布局（publish.req 回复 / notify.publish 时调用）。
+     *
+     * @param array<string, mixed> $shm
+     */
+    static public function setStreamShmLayout(string $path, array $shm): void
+    {
+        self::$streamShmLayouts[$path] = $shm;
+    }
+
+    /**
+     * 取流的 shm 布局（无则 []，走单流段模式）。
+     *
+     * @return array<string, mixed>
+     */
+    static public function getStreamShmLayout(string $path): array
+    {
+        return self::$streamShmLayouts[$path] ?? [];
+    }
+
+    /**
+     * 清除流的 shm 布局缓存（流结束时调用，防同 path 重推拿到旧槽位）。
+     */
+    static public function clearStreamShmLayout(string $path): void
+    {
+        unset(self::$streamShmLayouts[$path]);
+    }
+
+    // ── 连接级 Timer 合并（每连接 0 个 Timer，全局仅 2 个） ──
+
+    /**
+     * 已注册的全局 Timer id。重复调用本方法直接返回。
+     */
+    static protected ?array $connectionTimers = null;
+
+    /** 统计周期计数器：fps 探测隔一个周期结算一次 */
+    static protected int $fpsProbeTick = 0;
+
+    /**
+     * 注册全局连接 Timer，取代旧实现「每连接 2~3 个 Timer」：
+     *
+     *  - 统计 Timer（5s）：遍历推流连接结算 bytes/pps/fps 窗口（原每连接 dataCountTimer）
+     *  - ping Timer（1s）：对超过 pingTime 未保活的 RTMP 连接发 User Control ping
+     *    （原每连接 pingTimer，4000 路 = 4000 个 60s Timer）
+     *
+     * 4000 路时从 ~866 次/秒独立 Timer 回调降到 2 次/周期 + 数组遍历。
+     * 只遍历 ingest 进程真实收流的 RtmpStream 连接。
+     *
+     * @return void
+     */
+    static public function enableConnectionTimers(): void
+    {
+        if (self::$connectionTimers !== null) {
+            return;
+        }
+
+        // 5s 统计窗口：bytes 码率 / 帧计数 / fps 探测，同一遍历里完成
+        self::$connectionTimers['dataStats'] = \Workerman\Timer::add(5, function () {
+            self::$fpsProbeTick = ((self::$fpsProbeTick ?? 0) + 1) % 2;
+            $fpsTick = self::$fpsProbeTick === 0;
+            foreach (self::$publishStream as $pub) {
+                if (!$pub instanceof RtmpStream) {
+                    continue;
+                }
+                $pub->updateDataStats();
+                // fps 探测：连接入池后隔一个统计周期结算（约首帧后 5~10s），与旧一次性 Timer 口径一致
+                if ($fpsTick && $pub->videoFpsCountPending) {
+                    $pub->videoFps = (int)ceil($pub->videoCount / 5);
+                    $pub->videoFpsCountPending = false;
+                }
+            }
+        });
+
+        // 1s ping 扫描：只给「到期的」连接发 ping，触发次数 = 连接数/60 每秒，与旧实现总量一致
+        self::$connectionTimers['ping'] = \Workerman\Timer::add(1, function () {
+            foreach (self::$publishStream as $pub) {
+                if (!$pub instanceof RtmpStream) {
+                    continue;
+                }
+                $now = timestamp();
+                if ($now - $pub->lastPingAt >= $pub->pingTime) {
+                    $pub->lastPingAt = $now;
+                    $pub->sendPingRequest();
+                }
+            }
+        });
+    }
+
+    /**
      * 多进程 play/record 进程：注册 shm 版 publisher。
      * 有完整 GOP 才立即触发 startPlay；不完整时等刷帧轮询补触发。
      */
     static public function addShmPublishStream(string $path): ShmPublishStream
     {
         if (!isset(self::$publishStream[$path])) {
-            $pub = new ShmPublishStream($path);
+            $pub = new ShmPublishStream($path, self::getStreamShmLayout($path));
             self::$publishStream[$path] = $pub;
             self::$frameBusConsumer?->registerPath($path);
             if ($pub->hasCompleteGop()) {
@@ -278,12 +375,25 @@ class MediaServer
         if (isset(self::$publishStream[$path])) return true;
 
         if (self::$shmStreamDiscovery) {
-            $key = SharedMemoryFrameBus::keyForPath($path);
-            $shm = @shmop_open($key, 'w', 0, 0);
-            if ($shm !== false) {
-                shmop_close($shm);
-                self::addShmPublishStream($path);
-                return true;
+            $layout = self::getStreamShmLayout($path);
+            if (isset($layout['arena'], $layout['slot'])) {
+                // arena 模式：段 key = keyForArena，不能用 keyForPath 探测
+                $key = SharedMemoryFrameBus::keyForArena((int)$layout['arena']);
+                $shm = @shmop_open($key, 'w', 0, 0);
+                if ($shm !== false) {
+                    shmop_close($shm);
+                    self::addShmPublishStream($path);
+                    return true;
+                }
+            } else {
+                // 单流段模式（v4 兼容）
+                $key = SharedMemoryFrameBus::keyForPath($path);
+                $shm = @shmop_open($key, 'w', 0, 0);
+                if ($shm !== false) {
+                    shmop_close($shm);
+                    self::addShmPublishStream($path);
+                    return true;
+                }
             }
         }
         return false;
@@ -302,6 +412,7 @@ class MediaServer
     static protected function delPublishStream(string $path): void
     {
         unset(self::$publishStream[$path]);
+        self::clearStreamShmLayout($path);
 
         // 多进程 ingest：通知消费进程该流已结束（control 侧注销由 on_close 完成）
         $bus = self::getFrameBus();

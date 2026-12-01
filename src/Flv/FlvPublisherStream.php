@@ -16,7 +16,6 @@ use MediaServer\MediaReader\MetaDataFrame;
 use MediaServer\MediaReader\VideoFrame;
 use MediaServer\PushServer\PublishStreamInterface;
 use MediaServer\Utils\BinaryStream;
-use Workerman\Timer;
 use Workerman\Connection\TcpConnection;
 
 class FlvPublisherStream extends EventEmitter implements PublishStreamInterface
@@ -79,7 +78,11 @@ class FlvPublisherStream extends EventEmitter implements PublishStreamInterface
     public int $videoHeight = 0;
     public int|float $videoFps = 0;
     public int $videoCount = 0;
-    public ?int $videoFpsCountTimer = null;
+
+    /**
+     * fps 探测中标记：首个视频帧置 true，由全局 fps Timer 结算 videoFps。
+     */
+    public bool $videoFpsCountPending = false;
 
     public string $videoProfileName = '';
     public int|float $videoLevel = 0;
@@ -249,13 +252,9 @@ class FlvPublisherStream extends EventEmitter implements PublishStreamInterface
                 }
 
                 if ($this->videoFps === 0) {
-                    //当前帧为第0
-                    if ($this->videoCount++ === 0) {
-                        $this->videoFpsCountTimer = Timer::add(5, function () {
-                            $this->videoFps = ceil($this->videoCount / 5);
-                            $this->videoFpsCountTimer = null;
-                        }, [], false);
-                    }
+                    // 探测 fps：首帧起 5s 后采样一次，由全局 fps Timer 结算（见 enableConnectionTimers）
+                    $this->videoCount++;
+                    $this->videoFpsCountPending = true;
                 }
 
                 if ($videoFrame->isHEVC()) {
@@ -390,12 +389,6 @@ class FlvPublisherStream extends EventEmitter implements PublishStreamInterface
         if ($this->input instanceof TcpConnection) {
             $this->input->close();
         }
-
-        if ($this->videoFpsCountTimer) {
-            Timer::del($this->videoFpsCountTimer);
-            $this->videoFpsCountTimer = null;
-        }
-
 
         $this->emit('on_close');
         $this->removeAllListeners();

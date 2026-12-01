@@ -38,6 +38,72 @@ class StreamRegistryControl
      */
     private static array $streams = [];
 
+    /**
+     * arena 槽位分配表：arenaIndex => ['slots' => slotIndex => path, 'size' => 槽数]。
+     * 槽位生命周期 = 流注册（分配）到注销/崩溃自愈（回收）。
+     *
+     * @var array<int, array{slots: array<int, string>, size: int}>
+     */
+    private static array $arenas = [];
+
+    /** 每段槽数（环境变量 MP_SHM_SLOTS_PER_ARENA，0 = 关闭 arena 用单流段） */
+    private static ?int $slotsPerArena = null;
+
+    private static function slotsPerArena(): int
+    {
+        if (self::$slotsPerArena === null) {
+            self::$slotsPerArena = max(0, (int)(getenv('MP_SHM_SLOTS_PER_ARENA') ?: 0));
+        }
+        return self::$slotsPerArena;
+    }
+
+    /**
+     * 从 arena 池分配一个槽位。返回 null = 关闭 arena 模式（走单流段）。
+     *
+     * 分配策略：优先复用同段内已释放的槽（减少段数），否则在末段追加，
+     * 末段满了才开新段。
+     *
+     * @return array{arena:int, slot:int}|null
+     */
+    private static function allocSlot(): ?array
+    {
+        $per = self::slotsPerArena();
+        if ($per <= 0) return null;
+
+        foreach (self::$arenas as $arena => &$info) {
+            for ($i = 0; $i < $info['size']; $i++) {
+                if (!isset($info['slots'][$i])) {
+                    return ['arena' => $arena, 'slot' => $i];
+                }
+            }
+            if ($info['size'] < $per) {
+                $slot = $info['size'];
+                $info['size'] = $slot + 1;
+                return ['arena' => $arena, 'slot' => $slot];
+            }
+        }
+        unset($info);
+
+        $arena = count(self::$arenas) > 0 ? max(array_keys(self::$arenas)) + 1 : 0;
+        self::$arenas[$arena] = ['slots' => [], 'size' => 1];
+        return ['arena' => $arena, 'slot' => 0];
+    }
+
+    /**
+     * 回收槽位（流注销时）。
+     *
+     * @param array<string, mixed> $shm 流注册时下发的 shm 布局
+     */
+    private static function freeSlot(array $shm): void
+    {
+        if (!isset($shm['arena'], $shm['slot'])) return;
+        $arena = (int)$shm['arena'];
+        $slot = (int)$shm['slot'];
+        if (isset(self::$arenas[$arena]['slots'][$slot])) {
+            unset(self::$arenas[$arena]['slots'][$slot]);
+        }
+    }
+
     /** @var array<string, array{role:string, pid:int, ts:float, data:array}> 各进程统计 */
     private static array $stats = [];
 
@@ -139,11 +205,25 @@ class StreamRegistryControl
                     $conn->send(json_encode(['mid' => $mid, 'ok' => false, 'reason' => 'path busy']) . "\n");
                     break;
                 }
+                // arena 槽位分配（重推同 path 复用原槽，避免第二路覆盖同槽段头）
+                if (isset($existing['shm']['arena'])) {
+                    $shm['arena'] = $existing['shm']['arena'];
+                    $shm['slot'] = $existing['shm']['slot'];
+                    $shm['slotsPerArena'] = $existing['shm']['slotsPerArena'] ?? self::slotsPerArena();
+                } else {
+                    $loc = self::allocSlot();
+                    if ($loc !== null) {
+                        $shm['arena'] = $loc['arena'];
+                        $shm['slot'] = $loc['slot'];
+                        $shm['slotsPerArena'] = self::slotsPerArena();
+                        self::$arenas[$loc['arena']]['slots'][$loc['slot']] = $path;
+                    }
+                }
                 self::$streams[$path] = ['pid' => $pid, 'ts' => microtime(true), 'shm' => $shm];
                 self::$conns[$connId]['pid'] = $pid;
                 self::$dirty = true;
                 self::ensureFlushTimer();
-                $conn->send(json_encode(['mid' => $mid, 'ok' => true]) . "\n");
+                $conn->send(json_encode(['mid' => $mid, 'ok' => true, 'shm' => $shm]) . "\n");
                 // 群发流开始通知（等待中的播放端开始消费）
                 self::pushToSubscribers(['op' => 'notify.publish', 'path' => $path, 'shm' => $shm]);
                 break;
@@ -255,7 +335,9 @@ class StreamRegistryControl
     protected static function removeStream(string $path): void
     {
         if (!isset(self::$streams[$path])) return;
+        $shm = self::$streams[$path]['shm'];
         unset(self::$streams[$path]);
+        self::freeSlot($shm);
         self::$dirty = true;
         self::pushToSubscribers(['op' => 'notify.unpublish', 'path' => $path]);
     }
@@ -325,6 +407,13 @@ class StreamRegistryControl
                 foreach (self::$streams as $path => $info) {
                     $st->execute([$path, $info['pid'], json_encode($info['shm']), $info['ts']]);
                 }
+                $pdo->exec('DELETE FROM arenas');
+                $st = $pdo->prepare('INSERT INTO arenas (arena, slot, path) VALUES (?, ?, ?)');
+                foreach (self::$arenas as $arena => $info) {
+                    foreach ($info['slots'] as $slot => $path) {
+                        $st->execute([$arena, $slot, $path]);
+                    }
+                }
                 $pdo->commit();
             } catch (\Throwable $e) {
                 self::$dirty = true;
@@ -348,6 +437,9 @@ class StreamRegistryControl
         $pdo->exec('PRAGMA busy_timeout = 5000');
         $pdo->exec('CREATE TABLE IF NOT EXISTS registry (
             path TEXT PRIMARY KEY, pid INTEGER NOT NULL, shm TEXT, ts REAL NOT NULL)');
+        $pdo->exec('CREATE TABLE IF NOT EXISTS arenas (
+            arena INTEGER NOT NULL, slot INTEGER NOT NULL, path TEXT NOT NULL,
+            PRIMARY KEY (arena, slot))');
         return self::$pdo = $pdo;
     }
 
@@ -369,6 +461,23 @@ class StreamRegistryControl
                     $del = $pdo->prepare('DELETE FROM registry WHERE path = ?');
                     $del->execute([$r['path']]);
                 }
+            }
+            // arena 槽位表随流表恢复（只保留仍有活跃流的槽）
+            try {
+                $rows = $pdo->query('SELECT arena, slot, path FROM arenas')->fetchAll();
+                foreach ($rows as $r) {
+                    $arena = (int)$r['arena'];
+                    if (!isset(self::$arenas[$arena])) {
+                        self::$arenas[$arena] = ['slots' => [], 'size' => 0];
+                    }
+                    if (isset(self::$streams[$r['path']])) {
+                        $slot = (int)$r['slot'];
+                        self::$arenas[$arena]['slots'][$slot] = $r['path'];
+                        self::$arenas[$arena]['size'] = max(self::$arenas[$arena]['size'], $slot + 1);
+                    }
+                }
+            } catch (\Throwable $e) {
+                // arenas 表是 v5 新增，旧库无此表时忽略（重新分配）
             }
         } catch (\Throwable $e) {
             // 恢复失败不阻塞启动（当作空注册表）

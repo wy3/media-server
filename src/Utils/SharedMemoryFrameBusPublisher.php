@@ -45,10 +45,14 @@ class SharedMemoryFrameBusPublisher implements FrameBusInterface
     {
         $path = $publisher->getPublishPath();
 
-        // 每个 path 一个段，懒创建（注册表登记在 MediaServer::addPublish 完成）
+        // 每个 path 一个 slot，懒创建（arena 槽位来自 control 的 publish.req 下发）
         if (!isset($this->segments[$path])) {
+            $layout = \MediaServer\MediaServer::getStreamShmLayout($path);
             $this->segments[$path] = new SharedMemoryFrameBus(
-                $path, $this->frameSlots, $this->dataKb, true
+                $path, $this->frameSlots, $this->dataKb, true,
+                isset($layout['arena']) ? (int)$layout['arena'] : -1,
+                isset($layout['slot']) ? (int)$layout['slot'] : -1,
+                isset($layout['slotsPerArena']) ? max(1, (int)$layout['slotsPerArena']) : 0
             );
         }
 

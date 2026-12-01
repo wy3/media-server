@@ -7,7 +7,6 @@ namespace MediaServer\Rtmp;
 use MediaServer\MediaReader\AVCPacket;
 use MediaServer\MediaReader\HEVCPacket;
 use MediaServer\MediaReader\VideoFrame;
-use Workerman\Timer;
 
 trait RtmpVideoHandlerTrait
 {
@@ -29,13 +28,10 @@ trait RtmpVideoHandlerTrait
 
 
         if ($this->videoFps === 0) {
-            //当前帧为第0
-            if ($this->videoCount++ === 0) {
-                $this->videoFpsCountTimer = Timer::add(5,function(){
-                    $this->videoFps = ceil($this->videoCount / 5);
-                    $this->videoFpsCountTimer = null;
-                },[],false);
-            }
+            // 探测 fps：首帧起 5s 后采样一次。全局 fps Timer 负责结算（见 enableConnectionTimers），
+            // videoFpsCountPending 标记「正在探测」，避免每路挂一个一次性 Timer
+            $this->videoCount++;
+            $this->videoFpsCountPending = true;
         }
 
         switch (true) {

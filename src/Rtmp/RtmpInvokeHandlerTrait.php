@@ -7,7 +7,6 @@ namespace MediaServer\Rtmp;
 
 use MediaServer\MediaServer;
 use Exception;
-use Workerman\Timer;
 
 /**
  * @mixin RtmpStream
@@ -92,10 +91,8 @@ trait RtmpInvokeHandlerTrait
 
 
         $this->startTimestamp = timestamp();
-
-        $this->pingTimer = Timer::add($this->pingTime,function(){
-            $this->sendPingRequest();
-        });
+        // ping 保活由 MediaServer 全局 Timer 统一扫描（见 enableConnectionTimers），不再每连接挂 Timer
+        $this->lastPingAt = timestamp();
 
         $this->sendWindowACK(5000000);
         $this->setPeerBandwidth(5000000, 2);
@@ -148,7 +145,9 @@ trait RtmpInvokeHandlerTrait
             logger()->info("[rtmp publish] NetConnection is publishing. id={$this->id} ip={$this->ip} app={$this->appName} args=" . json_encode($invokeMessage));
             $this->sendStatusMessage($this->publishStreamId, 'error', 'NetStream.Publish.BadConnection', 'Connection already publishing');
         } else {
-            // 向 control 注册（异步等回复）：ok 才完成注册；拒绝/超时则中断推流
+            // 向 control 注册（异步等回复）：ok 才完成注册；拒绝/超时则中断推流。
+            // control 回复的 shm 字段含 arena 槽位分配（arena/slot/slotsPerArena），
+            // SharedMemoryFrameBusPublisher 用它定位本流的 slot。
             MediaServer::$registryClient->request('publish.req', [
                 'path' => $this->publishStreamPath,
                 'pid' => getmypid(),
@@ -157,11 +156,16 @@ trait RtmpInvokeHandlerTrait
                     'gopKb' => (int)(getenv('MP_SHM_DATAKB') ?: 2048),
                 ],
             ], function (?array $reply) {
-                if ($reply === null || $reply['ok'] !== true) {
+                if ($reply === null || ($reply['ok'] ?? false) !== true) {
                     logger()->warning('[rtmp publish] registry rejected: {reason}', ['reason' => $reply['reason'] ?? 'registry timeout']);
                     $this->reject();
                     $this->sendStatusMessage($this->publishStreamId, 'error', 'NetStream.Publish.BadName', 'Stream already publishing');
                     return;
+                }
+                // control 下发的 shm 布局（含 arena 槽位）缓存在进程内，帧写入时使用
+                $shm = is_array($reply['shm'] ?? null) ? $reply['shm'] : [];
+                if ($shm !== []) {
+                    MediaServer::setStreamShmLayout($this->publishStreamPath, $shm);
                 }
                 // 注册成功：完成进程内注册
                 if (MediaServer::addPublish($this)) {
