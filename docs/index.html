@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PHP Media Server · A media server implemented in PHP (RTMP / HTTP-FLV / WS-FLV)</title>
-<meta name="description" content="A media server on Workerman, implemented in PHP: RTMP / HTTP-FLV ingest, RTMP / HTTP-FLV / WS-FLV playback, fMP4 recording with millisecond-precise replay, and a bilingual admin console. 1000 pull / 1200 push streams per process.">
+<meta name="description" content="A media server on Workerman, implemented in PHP: RTMP / HTTP-FLV ingest, RTMP / HTTP-FLV / WS-FLV playback, fMP4 recording with millisecond-precise replay, a bilingual admin console, and native multi-worker deployment. 6000 pull / 6400 push streams.">
 <meta name="keywords" content="PHP media server, RTMP server, HTTP-FLV, WS-FLV, H.265, HEVC, fMP4 recording, live streaming server, Workerman, PHP live streaming">
 <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
 <meta name="author" content="wy3">
@@ -55,7 +55,9 @@
     "H.264 / H.265 (HEVC) with AAC",
     "Real-time fMP4 recording with a segment index",
     "Time-range replay with millisecond precision",
-    "Built-in bilingual admin console"
+    "Built-in bilingual admin console",
+    "Native Workerman multi-worker deployment",
+    "Live bitrate and detailed stream information in the console"
   ]
 }
 </script>
@@ -76,6 +78,7 @@
     <nav class="nav-links" aria-label="Main navigation">
       <a href="#flow">Protocols</a>
       <a href="#features">Features</a>
+      <a href="#deploy">Deployment</a>
       <a href="#shots">Console</a>
       <a href="#perf">Performance</a>
       <a href="#start">Quick start</a>
@@ -105,8 +108,8 @@
           <a class="btn btn-outline" href="https://github.com/wy3/media-server" target="_blank" rel="noopener">View on GitHub</a>
         </div>
         <dl class="hero-stats">
-          <div><dt>1000</dt><dd>concurrent pulls, single process</dd></div>
-          <div><dt>1200</dt><dd>concurrent pushes, single process</dd></div>
+          <div><dt>6000</dt><dd>concurrent pull streams</dd></div>
+          <div><dt>6400</dt><dd>concurrent push streams</dd></div>
           <div><dt>36 KB</dt><dd>memory per pull connection</dd></div>
           <div><dt>2 s</dt><dd>fMP4 fragment duration</dd></div>
         </dl>
@@ -156,30 +159,28 @@
             <p>RTMP push, or POST raw FLV data</p>
           </div>
         </div>
-
         <div class="flow-arrow" aria-hidden="true">
           <svg viewBox="0 0 48 16" width="48" height="16"><path d="M0 8h40M34 3l6 5-6 5" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
         </div>
-
         <div class="flow-col">
           <div class="flow-node flow-core">
-            <span class="flow-tag">Single-process event loop</span>
-            <strong>Workerman</strong>
+            <span class="flow-tag">Multi-worker event loop</span>
+            <strong>media-server</strong>
             <p>FLV parsing · GOP cache · fan-out · muxing</p>
           </div>
         </div>
-
         <div class="flow-arrow" aria-hidden="true">
           <svg viewBox="0 0 48 16" width="48" height="16"><path d="M0 8h40M34 3l6 5-6 5" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
         </div>
-
-        <div class="flow-col flow-stack">
+        <div class="flow-col">
           <div class="flow-node">
             <span class="flow-tag">Playback</span>
             <code>RTMP</code>
             <code>HTTP-FLV</code>
             <code>WS-FLV</code>
           </div>
+        </div>
+        <div class="flow-row2">
           <div class="flow-node">
             <span class="flow-tag">Recording</span>
             <code>fMP4 segments</code>
@@ -187,13 +188,6 @@
           </div>
         </div>
       </div>
-
-      <div class="flow-result reveal">
-        <span class="flow-result-label">Replay</span>
-        <code>GET /playback/live/stream?start=1788165249473&amp;end=1788165554005</code>
-        <span class="flow-result-note">Sliced across segments and re-muxed on the server, ready for &lt;video&gt;</span>
-      </div>
-    </div>
   </section>
 
   <!-- ================= Features ================= -->
@@ -251,7 +245,7 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 4v5"/></svg>
           </span>
           <h3>Built-in admin console</h3>
-          <p>Dashboard, live preview, recording list with time-range replay and settings, with token auth and a Chinese/English switch.</p>
+          <p>Dashboard, live bitrate, detailed stream information, recording replay and settings, with token auth and a Chinese/English switch.</p>
         </article>
 
         <article class="card reveal">
@@ -273,13 +267,97 @@
     </div>
   </section>
 
+  <!-- ================= Deployment ================= -->
+  <section class="section section-alt" id="deploy">
+    <div class="wrap">
+      <header class="section-head reveal">
+        <p class="kicker">Deployment</p>
+        <h2>Multi-worker architecture</h2>
+        <p class="section-sub">Linux / WSL runs Workerman native workers with count + reusePort. Windows is a development entry point only.</p>
+      </header>
+      <div class="arch-diagram reveal" role="img" aria-label="Multi-worker media server architecture: ingest workers on the left, control and admin above shared memory in the middle, play workers on the right, record workers below">
+        <svg viewBox="0 0 1120 430" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <marker id="arrow-en" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 0 L 10 5 L 0 10 z" fill="#60a5fa"/>
+            </marker>
+          </defs>
+
+          <rect class="arch-group" x="24" y="46" width="220" height="338" rx="18"/>
+          <text class="arch-group-title" x="134" y="76">Ingest workers</text>
+
+          <rect class="arch-node" x="50" y="118" width="168" height="54" rx="11"/><text class="arch-title" x="134" y="142">ingest #1</text><text class="arch-sub" x="134" y="160">RTMP / HTTP-FLV</text>
+          <rect class="arch-node" x="50" y="184" width="168" height="54" rx="11"/><text class="arch-title" x="134" y="208">ingest #2</text><text class="arch-sub" x="134" y="226">RTMP / HTTP-FLV</text>
+          <rect class="arch-node" x="50" y="250" width="168" height="54" rx="11"/><text class="arch-title" x="134" y="274">ingest #N</text><text class="arch-sub" x="134" y="292">reusePort</text>
+
+          <rect class="arch-group arch-group-mid" x="330" y="46" width="430" height="338" rx="18"/>
+          <text class="arch-group-title" x="545" y="76">Shared state &amp; control</text>
+
+
+          <rect class="arch-node arch-control" x="380" y="112" width="150" height="62" rx="12"/>
+          <text class="arch-title" x="455" y="138">Control</text>
+          <rect class="arch-node arch-control" x="555" y="112" width="150" height="62" rx="12"/>
+          <text class="arch-title" x="630" y="138">Admin</text>
+
+          <rect class="arch-node arch-shm" x="400" y="196" width="290" height="74" rx="13"/>
+          <text class="arch-title" x="545" y="224">Shared Memory FrameBus</text>
+          <text class="arch-sub" x="545" y="244">ring buffer / GOP / arena slots</text>
+
+          <text class="arch-group-sub" x="545" y="305">Record workers</text>
+          <rect class="arch-node" x="370" y="320" width="100" height="42" rx="10"/><text class="arch-sub" x="420" y="346">record #1</text>
+          <rect class="arch-node" x="495" y="320" width="100" height="42" rx="10"/><text class="arch-sub" x="545" y="346">record #2</text>
+          <rect class="arch-node" x="620" y="320" width="100" height="42" rx="10"/><text class="arch-sub" x="670" y="346">record #N</text>
+
+          <rect class="arch-group" x="850" y="46" width="246" height="338" rx="18"/>
+          <text class="arch-group-title" x="973" y="76">Play workers</text>
+
+          <rect class="arch-node" x="876" y="118" width="194" height="54" rx="11"/><text class="arch-title" x="973" y="142">play #1</text><text class="arch-sub" x="973" y="160">HTTP-FLV / WS-FLV</text>
+          <rect class="arch-node" x="876" y="184" width="194" height="54" rx="11"/><text class="arch-title" x="973" y="208">play #2</text><text class="arch-sub" x="973" y="226">RTMP / HTTP-FLV</text>
+          <rect class="arch-node" x="876" y="250" width="194" height="54" rx="11"/><text class="arch-title" x="973" y="274">play #N</text><text class="arch-sub" x="973" y="292">reusePort</text>
+
+
+          <path class="arch-edge" d="M244 145 C275 145 300 150 330 155" marker-end="url(#arrow-en)"/>
+          <path class="arch-edge" d="M244 211 C275 211 300 210 330 215" marker-end="url(#arrow-en)"/>
+          <path class="arch-edge" d="M244 277 C275 277 300 270 330 265" marker-end="url(#arrow-en)"/>
+
+          <path class="arch-edge" d="M760 145 C790 145 820 145 850 145" marker-end="url(#arrow-en)"/>
+          <path class="arch-edge" d="M760 211 C790 211 820 211 850 211" marker-end="url(#arrow-en)"/>
+          <path class="arch-edge" d="M760 277 C790 277 820 277 850 277" marker-end="url(#arrow-en)"/>
+          <text class="arch-note" x="24" y="414">Media frames flow through shared memory.</text>
+        </svg>
+      </div>
+
+
+      <div class="table-wrap reveal">
+        <table class="perf-table"><caption>Process roles and default ports</caption><thead><tr><th>Process</th><th>Port</th><th>Responsibility</th></tr></thead><tbody>
+        <tr><td>control</td><td>18090</td><td>Stream registry, events and stats aggregation</td></tr>
+        <tr><td>ingest</td><td>1935 / 18081</td><td>RTMP and HTTP-FLV ingest</td></tr>
+        <tr><td>play</td><td>1936 / 18080</td><td>RTMP, HTTP-FLV and WS-FLV playback</td></tr>
+        <tr><td>admin</td><td>18099</td><td>Admin console, management API and replay</td></tr>
+        <tr><td>record</td><td>—</td><td>Independent fMP4 recording</td></tr>
+        </tbody></table>
+      </div>
+      <div class="steps reveal" style="margin-top:18px">
+        <article class="step"><span class="step-num">1</span><div class="step-body"><h3>Start on Linux / WSL</h3><div class="code"><button class="copy" type="button">Copy</button><pre><code>php start.php start</code></pre></div><p class="step-note">Also supports stop / restart / status. Scaling uses worker count + reusePort.</p></div></article>
+        <article class="step"><span class="step-num">2</span><div class="step-body"><h3>Windows development</h3><div class="code"><button class="copy" type="button">Copy</button><pre><code>php start_windows.php</code></pre></div><p class="step-note">Development entry point only. It launches worker.php processes with proc_open.</p></div></article>
+      </div>
+      <div class="cards reveal" style="margin-top:18px">
+        <article class="card"><h3>Dependencies</h3><p>PHP 8.2+, ext-json, ext-shmop, workerman/workerman ^4.1, evenement/evenement ^3.0, apix/log ^1.2. ffmpeg / ffprobe are needed for push and E2E tests. The console has no Node build step.</p></article>
+        <article class="card"><h3>Configuration</h3><p>Configure <code>ServerConfig</code> in <code>start.php</code>, or override it with MP_INGEST_COUNT, MP_PLAY_COUNT, MP_*_PORT, MP_REGISTRY_*, MP_SHM_* and MP_MEMORY_LIMIT environment variables.</p></article>
+        <article class="card"><h3>Console improvements</h3><p>Live bitrate and detailed stream information are now visible in the console. Stream details are cleaned up on close, play counts are per path, and live preview always uses the play port.</p></article>
+        <article class="card"><h3>Runtime fixes</h3><p>getSettings and listRecordFiles are handled locally by admin; Worker::runAll is wired into the process entry; admin serves static files only, while play serves FLV only.</p></article>
+      </div>
+      <div class="callout reveal"><strong>Note:</strong> open the console at <code>http://127.0.0.1:18099/admin/</code>. Live preview is fetched from <code>http://127.0.0.1:18080</code>.</div>
+    </div>
+  </section>
+
   <!-- ================= Screenshots ================= -->
   <section class="section" id="shots">
     <div class="wrap">
       <header class="section-head reveal">
         <p class="kicker">Console</p>
         <h2>Admin console</h2>
-        <p class="section-sub">A plain-JS single page app with no build step, served by the same process.</p>
+        <p class="section-sub">A plain-JS single page app with no build step, served by the admin process.</p>
       </header>
 
       <div class="shots reveal">
@@ -293,7 +371,7 @@
         <figure class="shot-frame">
           <div class="shot-chrome" aria-hidden="true">
             <span class="tl tl-r"></span><span class="tl tl-y"></span><span class="tl tl-g"></span>
-            <span class="shot-url">http://127.0.0.1:18080/admin/</span>
+            <span class="shot-url">http://127.0.0.1:18099/admin/</span>
           </div>
           <img id="shotImg" src="screenshots/dashboard-en.png" alt="Admin console dashboard" width="1440" height="900" loading="lazy">
           <figcaption id="shotCap">Dashboard: stream count, playback connections, uptime and memory</figcaption>
@@ -308,58 +386,31 @@
       <header class="section-head reveal">
         <p class="kicker">Benchmarks</p>
         <h2>Benchmark data</h2>
-        <p class="section-sub">Test setup: AMD Ryzen 9 9900X · Windows · PHP 8.4 · 1080p30 @ 4096 kb/s · ffmpeg -c copy</p>
+        <p class="section-sub">Test setup: AMD Ryzen 9 9900X · Linux / WSL · PHP 8.4 · 1080p30 @ 4096 kb/s · ffmpeg -c copy</p>
       </header>
 
       <div class="perf-grid">
         <div class="perf-card reveal">
-          <span class="perf-num">1000</span>
-          <span class="perf-unit">pull streams</span>
-          <p>Single-process ceiling on the event loop, 100% connections held</p>
+          <span class="perf-num">6000</span><span class="perf-unit">pull streams</span><p>play=8, 21–22% CPU per process, 25.69 Gbps, 100% held</p>
         </div>
         <div class="perf-card reveal">
-          <span class="perf-num">1200</span>
-          <span class="perf-unit">push streams</span>
-          <p>1.4 GB memory, roughly 1.17 MB of GOP cache per stream</p>
+          <span class="perf-num">6400</span><span class="perf-unit">push streams</span><p>ingest=8, arena shm, 60.9% average CPU, 26.99 Gbps, 0 errors</p>
         </div>
         <div class="perf-card reveal">
-          <span class="perf-num">500<span class="perf-slash">/</span>500</span>
-          <span class="perf-unit">push / pull</span>
-          <p>The peak that stays healthy: 98.5% CPU, zero dropped frames</p>
+          <span class="perf-num">0<span class="perf-slash">/</span>0</span><span class="perf-unit">drops / errors</span><p>Latest ramp test: 6400 push streams with zero drops and zero errors</p>
         </div>
         <div class="perf-card reveal">
           <span class="perf-num">36 KB</span>
           <span class="perf-unit">per connection</span>
-          <p>Pull-side memory, about 36 MB in total at 1000 connections</p>
+          <p>Latest pull benchmark: 6000 streams, 100% held</p>
         </div>
       </div>
 
       <div class="table-wrap reveal">
         <table class="perf-table">
-          <caption>Mixed push/pull (event loop, single process)</caption>
-          <thead>
-            <tr>
-              <th>Push</th>
-              <th>Pull</th>
-              <th>CPU</th>
-              <th>Memory</th>
-              <th>Held</th>
-              <th>Dropped</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr><td>50</td><td>500</td><td>57.4%</td><td>95 MB</td><td>100%</td><td>0</td></tr>
-            <tr><td>100</td><td>500</td><td>60.5%</td><td>158 MB</td><td>100%</td><td>0</td></tr>
-            <tr><td>200</td><td>500</td><td>68.9%</td><td>288 MB</td><td>100%</td><td>0</td></tr>
-            <tr class="is-peak"><td>500</td><td>500</td><td>98.5%</td><td>661 MB</td><td>100%</td><td>0</td></tr>
-          </tbody>
-        </table>
+          <caption>Latest benchmark data (WSL2, Workerman native multi-process)</caption><thead><tr><th>Direction</th><th>Workers</th><th>Streams</th><th>CPU</th><th>Throughput</th><th>Result</th></tr></thead><tbody><tr><td>Push</td><td>ingest=8</td><td>6400</td><td>60.9%</td><td>26.99 Gbps</td><td>0 drops / 0 errors</td></tr><tr><td>Pull</td><td>play=8</td><td>6000</td><td>21–22% / process</td><td>25.69 Gbps</td><td>100% held</td></tr></tbody></table>
       </div>
 
-      <p class="callout reveal">
-        <strong>On Windows, install the event extension.</strong>
-        <span>The default select loop does not reject connections past ~253 — the whole process stalls, and even the HTTP API stops responding.</span>
-      </p>
     </div>
   </section>
 
@@ -392,7 +443,7 @@
               <button class="copy" type="button">Copy</button>
               <pre><code>php start.php start</code></pre>
             </div>
-            <p class="step-note">RTMP listens on 1935, HTTP / WebSocket on 18080.</p>
+            <p class="step-note">RTMP ingest listens on 1935, playback on 18080, admin console on 18099.</p>
           </div>
         </article>
 
@@ -416,7 +467,7 @@
               <li><span>HTTP-FLV</span><code>http://127.0.0.1:18080/live/stream.flv</code></li>
               <li><span>WS-FLV</span><code>ws://127.0.0.1:18080/live/stream.flv</code></li>
               <li><span>RTMP</span><code>rtmp://127.0.0.1/live/stream</code></li>
-              <li><span>Admin</span><code>http://127.0.0.1:18080/admin/</code></li>
+              <li><span>Admin</span><code>http://127.0.0.1:18099/admin/</code></li>
             </ul>
           </div>
         </article>
@@ -434,9 +485,8 @@
         <a class="link-arrow" href="https://github.com/wy3/media-server/blob/main/README.md#known-limitations" target="_blank" rel="noopener">See the full list of limitations</a>
       </div>
       <ul class="limit-list reveal">
-        <li>Single-process model, no multi-process deployment</li>
+        <li>Multi-worker deployment requires ext-shmop</li>
         <li>Only H.264 / H.265 video with AAC audio</li>
-        <li>On Windows the event extension is required, otherwise it stalls past 253 connections</li>
         <li>In-browser H.265 playback depends on OS-level HEVC decoding</li>
         <li>Change the default credentials and put the console behind proxy access control in production</li>
       </ul>

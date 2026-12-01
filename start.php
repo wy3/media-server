@@ -2,36 +2,67 @@
 
 declare(strict_types=1);
 
+/**
+ * Workerman 原生多进程启动入口。
+ *
+ * 用法：php start.php start [-d] / stop / restart / status
+ *
+ * 所有 Worker（control / ingest / play / admin）在此声明，
+ * 由 Workerman 统一管理进程；横向扩展通过 ServerConfig 的 count 实现。
+ */
+
 require_once __DIR__ . '/vendor/autoload.php';
 require_once __DIR__ . '/src/functions.php';
 
+use MediaServer\Process\AdminProcess;
+use MediaServer\Process\ControlProcess;
+use MediaServer\Process\IngestProcess;
+use MediaServer\Process\PlayProcess;
+use MediaServer\ServerConfig;
+use Workerman\Worker;
 
-//录像配置
+if (extension_loaded('event')) {
+    Worker::$eventLoopClass = '\Workerman\Events\Event';
+}
+
+// 环境变量覆盖（压测 / 容器）
+ServerConfig::loadFromEnv();
+
+// ── 基础配置 ──
 \MediaServer\Recorder\RecorderManager::$enabled = true;
-// 录像数据存放在 public 之外，避免 recordings.db 与分段 .mp4 被 HTTP 直接下载
 \MediaServer\Recorder\RecorderManager::$recordPath = __DIR__ . '/record';
-\MediaServer\Recorder\RecorderManager::$fragmentDurationMs = 2000;  //fMP4 分片时长
-\MediaServer\Recorder\RecorderManager::$segmentDurationMs = 60000;  //单个 .mp4 文件时长
-
-//管理后台账号配置
+\MediaServer\Recorder\RecorderManager::$fragmentDurationMs = 2000;
+\MediaServer\Recorder\RecorderManager::$segmentDurationMs = 60000;
 \MediaServer\Admin\AdminAuth::$username = 'admin';
 \MediaServer\Admin\AdminAuth::$password = 'admin123';
+\MediaServer\Http\HttpWMServer::$publicPath = __DIR__ . '/public';
 
+$dbFile = getenv('MP_REGISTRY_DB') ?: (__DIR__ . '/record/registry.db');
 
-$rtmpServer = new \Workerman\Worker('tcp://0.0.0.0:1935');
-$rtmpServer->onConnect = function (\Workerman\Connection\TcpConnection $connection) {
-    logger()->info("connection" . $connection->getRemoteAddress() . " connected . ");
-    new \MediaServer\Rtmp\RtmpStream(
-        new \MediaServer\Utils\WMBufferStream($connection)
+// 声明所有 Worker（各 Process::run 只负责 new Worker + 绑定回调，不再 runAll）
+ControlProcess::run(ServerConfig::$registryPort, ServerConfig::$registryHost, $dbFile);
+
+// ingest：RTMP + HTTP 在同一 Worker，多 worker 复用同一端口
+$ingestWorker = IngestProcess::run(
+    ServerConfig::$ingestRtmpPort, ServerConfig::$ingestRtmpHost,
+    ServerConfig::$ingestHttpPort, ServerConfig::$ingestHttpHost,
+    ServerConfig::$registryClientAddr
+);
+$ingestWorker->count = max(1, ServerConfig::$ingestCount);
+$ingestWorker->reusePort = true;
+
+// play：RTMP + HTTP 在同一 Worker；count=0 时不声明（纯推流压测可关闭播放）
+if (ServerConfig::$playCount > 0) {
+    $playWorker = PlayProcess::run(
+        ServerConfig::$playRtmpPort, ServerConfig::$playRtmpHost,
+        ServerConfig::$playHttpPort, ServerConfig::$playHttpHost,
+        ServerConfig::$registryClientAddr
     );
-};
-$rtmpServer->onWorkerStart = function (\Workerman\Worker $worker) {
-    logger()->info("rtmp server " . $worker->getSocketName() . " start . ");
-    \MediaServer\Admin\AdminAuth::$startTime = timestamp();
-    \MediaServer\Http\HttpWMServer::$publicPath = __DIR__.'/public';
-    $httpServer = new \MediaServer\Http\HttpWMServer("\\MediaServer\\Http\\ExtHttpProtocol://127.0.0.1:18080");
-    $httpServer->listen();
-    logger()->info("http server " . $httpServer->getSocketName() . " start . ");
-};
+    $playWorker->count = ServerConfig::$playCount;
+    $playWorker->reusePort = true;
+}
 
-\Workerman\Worker::runAll();
+AdminProcess::run(ServerConfig::$adminHttpPort, ServerConfig::$adminHttpHost, __DIR__ . '/record', ServerConfig::$registryClientAddr);
+
+// 唯一的 runAll
+Worker::runAll();

@@ -4,25 +4,136 @@ declare(strict_types=1);
 
 namespace MediaServer;
 
-
 use Evenement\EventEmitter;
 use MediaServer\Admin\AdminAuth;
 use MediaServer\MediaReader\MediaFrame;
 use MediaServer\PushServer\PlayStreamInterface;
 use MediaServer\PushServer\PublishStreamInterface;
-use MediaServer\PushServer\VerifyAuthStreamInterface;
+use MediaServer\Rtmp\RtmpStream;
 use MediaServer\Recorder\Mp4Recorder;
 use MediaServer\Recorder\RecorderManager;
+use MediaServer\Utils\FrameBusInterface;
+use MediaServer\Utils\InProcessFrameBus;
+use MediaServer\Utils\ShmPublishStream;
+use MediaServer\Utils\SharedMemoryFrameBus;
+use MediaServer\Utils\SharedMemoryFrameBusPublisher;
+use MediaServer\Utils\StreamRegistryClient;
 
-
+/**
+ * 流/播放端状态核心（各进程共享的状态机）。
+ *
+ * 单进程模式：publish → FrameBus（InProcessFrameBus 直接扇出）
+ * 多进程模式：
+ *   ingest —— FrameBus = SharedMemoryFrameBusPublisher（写 shm）；
+ *             addPublish 前由入口向 control 注册（见 RtmpInvokeHandlerTrait）
+ *   play   —— hasPublishStream 走 shm 段探测（ShmPublishStream）；
+ *             帧消费由 SharedMemoryFrameBusConsumer 刷帧 → sendToPlayersByPath
+ *   admin  —— 无流状态，API 代理见 AdminApiProxy
+ */
 class MediaServer
 {
-
     /**
      * @var EventEmitter|null
      */
     static protected ?EventEmitter $eventEmitter = null;
 
+    /**
+     * 帧分发总线。默认单进程实现，多进程模式由启动脚本替换。
+     *
+     * @var FrameBusInterface|null
+     */
+    static protected ?FrameBusInterface $frameBus = null;
+
+    /**
+     * 进程角色标记（多进程模式）。
+     * ingest=只收推流；play=只做播放；admin=只做管理后台；null=单进程。
+     */
+    static public ?string $processRole = null;
+
+    // ── 角色与组件装配 ──
+
+    static public function setFrameBus(FrameBusInterface $bus): void
+    {
+        self::$frameBus = $bus;
+    }
+
+    static public function getFrameBus(): FrameBusInterface
+    {
+        if (self::$frameBus === null) {
+            self::$frameBus = new InProcessFrameBus([self::class, 'sendToPlayers']);
+        }
+        return self::$frameBus;
+    }
+
+    /**
+     * GOP 缓存是否由帧总线（shm GOP 环）负责。
+     * 多进程 ingest 返回 true：RTMP 解析层跳过 PHP 数组 GOP 缓存，
+     * 新播放端的 GOP 由 play 进程从 shm 读，ingest 里不再维护。
+     */
+    static public function frameBusOwnsGopCache(): bool
+    {
+        return self::getFrameBus() instanceof SharedMemoryFrameBusPublisher;
+    }
+
+    /**
+     * play 进程：从 shm 段发现流（hasPublishStream 走 shm 探测）。
+     */
+    static public function enableShmStreamDiscovery(): void
+    {
+        self::$shmStreamDiscovery = true;
+        self::$processRole = 'play';
+    }
+
+    /**
+     * ingest 进程：只收推流，RTMP play / HTTP play 被拒绝。
+     */
+    static public function enableIngestRole(): void
+    {
+        self::$processRole = 'ingest';
+    }
+
+    /**
+     * admin 进程：管理后台，/api 代理到 control（见 AdminApiProxy）。
+     */
+    static public function enableAdminProxy(string $registryAddr): void
+    {
+        AdminApiProxy::enable($registryAddr);
+        self::$processRole = 'admin';
+    }
+
+    /**
+     * 启用多进程帧总线（推流进程调用）：写 shm 段。
+     *
+     * @param int $frameSlots 帧索引槽数（0=默认 200）
+     * @param int $dataKb GOP 环容量 KB（0=默认 2048KB）
+     */
+    static public function enableSharedMemoryFrameBus(
+        int $frameSlots = 0,
+        int $dataKb = 0
+    ): void {
+        self::setFrameBus(new SharedMemoryFrameBusPublisher($frameSlots, $dataKb));
+    }
+
+    // ── registry 客户端（ingest 注册/心跳；play/record 订阅） ──
+
+    static public ?StreamRegistryClient $registryClient = null;
+
+    static public function setRegistryClient(StreamRegistryClient $client): void
+    {
+        self::$registryClient = $client;
+    }
+
+    /**
+     * 当前进程的帧总线消费者（play/record 进程用；ingest 无）。
+     */
+    static public ?\MediaServer\Utils\SharedMemoryFrameBusConsumer $frameBusConsumer = null;
+
+    static public function getFrameBusConsumer(): ?\MediaServer\Utils\SharedMemoryFrameBusConsumer
+    {
+        return self::$frameBusConsumer;
+    }
+
+    // ── 事件透传（on_publish_ready 等全局事件） ──
 
     static function __callStatic(string $name, array $arguments): mixed
     {
@@ -32,15 +143,24 @@ class MediaServer
         return call_user_func_array([self::$eventEmitter, $name], $arguments);
     }
 
-
     /**
-     * @var PublishStreamInterface[]
+     * admin 进程的 /api 异步实现：转发到 control 的 registry 协议。
+     * 委托给 AdminApiProxy（被 HttpWMServer 的 /api 分支调用）。
+     *
+     * @param string $name
+     * @param array<string, mixed> $args
+     * @param callable(mixed) $onData
      */
-    static public array $publishStream = [];
+    static public function adminApiProxyAsync(string $name, array $args, callable $onData): void
+    {
+        AdminApiProxy::proxyAsync($name, $args, $onData);
+    }
+
+    // ── 管理API（本地状态部分；admin 进程的远程部分见 AdminApiProxy） ──
 
     static public function callApi(?string $name, array $args = []): array|false|null
     {
-        switch ($name) {
+        switch ((string)$name) {
             case 'listPushStream':
                 return self::listPushStream(...$args);
             case 'listRecordFiles':
@@ -67,35 +187,21 @@ class MediaServer
                 self::$publishStream[$path]->getPublishStreamInfo()
             ] : [];
         }
-        return array_map(function ($stream) {
-            return $stream->getPublishStreamInfo();
-        }, array_values(self::$publishStream));
+        return array_map(fn($s) => $s->getPublishStreamInfo(), array_values(self::$publishStream));
     }
 
-    /**
-     * 各推流路径对应的播放连接数统计。
-     */
     static public function getPlayStreamCount(?string $path = null): array
     {
         if ($path) {
-            return [
-                'path' => $path,
-                'count' => count(self::getPlayStreams($path)),
-            ];
+            return ['path' => $path, 'count' => count(self::getPlayStreams($path))];
         }
         $result = [];
         foreach (array_keys(self::$playerStream) as $p) {
-            $result[] = [
-                'path' => $p,
-                'count' => count(self::getPlayStreams($p)),
-            ];
+            $result[] = ['path' => $p, 'count' => count(self::getPlayStreams($p))];
         }
         return $result;
     }
 
-    /**
-     * 服务运行状态统计。
-     */
     static public function getServerStats(): array
     {
         return [
@@ -108,12 +214,12 @@ class MediaServer
         ];
     }
 
-    /**
-     * 当前服务配置（不包含任何敏感信息）。
-     */
     static public function getSettings(): array
     {
         return [
+            'server' => [
+                'playHttpPort' => ServerConfig::$playHttpPort,
+            ],
             'recorder' => [
                 'enabled' => RecorderManager::$enabled,
                 'recordPath' => RecorderManager::$recordPath,
@@ -126,82 +232,231 @@ class MediaServer
         ];
     }
 
+    // ── 推流状态（ingest 真实 publisher；play 进程为 ShmPublishStream） ──
+
     /**
-     * @param string $path
-     * @return bool
+     * @var array<string, PublishStreamInterface>
      */
-    static public function hasPublishStream(string $path): bool
+    static public array $publishStream = [];
+
+    /**
+     * 各流的 shm 布局（control 在 publish.req 回复里下发的 arena 槽位等）。
+     * ingest 写帧、play 建 ShmPublishStream 时用于定位 slot；无条目 = 单流段模式。
+     *
+     * @var array<string, array<string, mixed>>
+     */
+    static protected array $streamShmLayouts = [];
+
+    /**
+     * 缓存 control 下发的流 shm 布局（publish.req 回复 / notify.publish 时调用）。
+     *
+     * @param array<string, mixed> $shm
+     */
+    static public function setStreamShmLayout(string $path, array $shm): void
     {
-        return isset(self::$publishStream[$path]);
+        self::$streamShmLayouts[$path] = $shm;
     }
 
     /**
-     * @param string $path
-     * @return PublishStreamInterface
+     * 取流的 shm 布局（无则 []，走单流段模式）。
+     *
+     * @return array<string, mixed>
      */
+    static public function getStreamShmLayout(string $path): array
+    {
+        return self::$streamShmLayouts[$path] ?? [];
+    }
+
+    /**
+     * 清除流的 shm 布局缓存（流结束时调用，防同 path 重推拿到旧槽位）。
+     */
+    static public function clearStreamShmLayout(string $path): void
+    {
+        unset(self::$streamShmLayouts[$path]);
+    }
+
+    // ── 连接级 Timer 合并（每连接 0 个 Timer，全局仅 2 个） ──
+
+    /**
+     * 已注册的全局 Timer id。重复调用本方法直接返回。
+     */
+    static protected ?array $connectionTimers = null;
+
+    /** 统计周期计数器：fps 探测隔一个周期结算一次 */
+    static protected int $fpsProbeTick = 0;
+
+    /**
+     * 注册全局连接 Timer，取代旧实现「每连接 2~3 个 Timer」：
+     *
+     *  - 统计 Timer（5s）：遍历推流连接结算 bytes/pps/fps 窗口（原每连接 dataCountTimer）
+     *  - ping Timer（1s）：对超过 pingTime 未保活的 RTMP 连接发 User Control ping
+     *    （原每连接 pingTimer，4000 路 = 4000 个 60s Timer）
+     *
+     * 4000 路时从 ~866 次/秒独立 Timer 回调降到 2 次/周期 + 数组遍历。
+     * 只遍历 ingest 进程真实收流的 RtmpStream 连接。
+     *
+     * @return void
+     */
+    static public function enableConnectionTimers(): void
+    {
+        if (self::$connectionTimers !== null) {
+            return;
+        }
+
+        // 5s 统计窗口：bytes 码率 / 帧计数 / fps 探测，同一遍历里完成
+        self::$connectionTimers['dataStats'] = \Workerman\Timer::add(5, function () {
+            self::$fpsProbeTick = ((self::$fpsProbeTick ?? 0) + 1) % 2;
+            $fpsTick = self::$fpsProbeTick === 0;
+            foreach (self::$publishStream as $pub) {
+                if ($pub instanceof RtmpStream) {
+                    $pub->updateDataStats();
+                } elseif ($pub instanceof \MediaServer\Flv\FlvPublisherStream) {
+                    $pub->updateDataStats();
+                }
+                // fps 探测：连接入池后隔一个统计周期结算（约首帧后 5~10s），与旧一次性 Timer 口径一致
+                if ($fpsTick && $pub->videoFpsCountPending) {
+                    $pub->videoFps = (int)ceil($pub->videoCount / 5);
+                    $pub->videoFpsCountPending = false;
+                }
+            }
+        });
+
+        // 1s ping 扫描：只给「到期的」连接发 ping，触发次数 = 连接数/60 每秒，与旧实现总量一致
+        self::$connectionTimers['ping'] = \Workerman\Timer::add(1, function () {
+            foreach (self::$publishStream as $pub) {
+                if (!$pub instanceof RtmpStream) {
+                    continue;
+                }
+                $now = timestamp();
+                if ($now - $pub->lastPingAt >= $pub->pingTime) {
+                    $pub->lastPingAt = $now;
+                    $pub->sendPingRequest();
+                }
+            }
+        });
+    }
+
+    /**
+     * 多进程 play/record 进程：注册 shm 版 publisher。
+     * 有完整 GOP 才立即触发 startPlay；不完整时等刷帧轮询补触发。
+     */
+    static public function addShmPublishStream(string $path): ShmPublishStream
+    {
+        if (!isset(self::$publishStream[$path])) {
+            $pub = new ShmPublishStream($path, self::getStreamShmLayout($path));
+            self::$publishStream[$path] = $pub;
+            self::$frameBusConsumer?->registerPath($path);
+            if ($pub->hasCompleteGop()) {
+                $pub->isPublishReadyEmitted = true;
+                $pub->emit('on_publish_ready');
+            }
+        }
+        return self::$publishStream[$path];
+    }
+
+    /**
+     * 检查等待中的流是否已凑出完整 GOP（play 进程刷帧轮询调用）。
+     */
+    static public function pollShmPublishReady(): void
+    {
+        foreach (self::$publishStream as $path => $pub) {
+            if ($pub instanceof ShmPublishStream
+                && !$pub->isPublishReadyEmitted
+                && $pub->hasCompleteGop()) {
+                $pub->isPublishReadyEmitted = true;
+                $pub->emit('on_publish_ready');
+            }
+        }
+    }
+
+    /**
+     * 多进程 play 进程：shm 段存在即认为流存在（探测 + 注册）。
+     */
+    static public bool $shmStreamDiscovery = false;
+
+    static public function hasPublishStream(string $path): bool
+    {
+        if (isset(self::$publishStream[$path])) return true;
+
+        if (self::$shmStreamDiscovery) {
+            $layout = self::getStreamShmLayout($path);
+            if (isset($layout['arena'], $layout['slot'])) {
+                // arena 模式：段 key = keyForArena，不能用 keyForPath 探测
+                $key = SharedMemoryFrameBus::keyForArena((int)$layout['arena']);
+                $shm = @shmop_open($key, 'w', 0, 0);
+                if ($shm !== false) {
+                    shmop_close($shm);
+                    self::addShmPublishStream($path);
+                    return true;
+                }
+            } else {
+                // 单流段模式（v4 兼容）
+                $key = SharedMemoryFrameBus::keyForPath($path);
+                $shm = @shmop_open($key, 'w', 0, 0);
+                if ($shm !== false) {
+                    shmop_close($shm);
+                    self::addShmPublishStream($path);
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     static public function getPublishStream(string $path): PublishStreamInterface
     {
         return self::$publishStream[$path];
     }
 
-    /**
-     * @param PublishStreamInterface $stream
-     */
     static protected function addPublishStream(PublishStreamInterface $stream): void
     {
-        $path = $stream->getPublishPath();
-        self::$publishStream[$path] = $stream;
+        self::$publishStream[$stream->getPublishPath()] = $stream;
     }
 
     static protected function delPublishStream(string $path): void
     {
         unset(self::$publishStream[$path]);
+        self::clearStreamShmLayout($path);
+
+        // 多进程 ingest：通知消费进程该流已结束（control 侧注销由 on_close 完成）
+        $bus = self::getFrameBus();
+        if ($bus instanceof SharedMemoryFrameBusPublisher) {
+            $bus->notifyStreamEnd($path);
+        }
     }
 
+    // ── 播放端状态 ──
+
     /**
-     * @var PlayStreamInterface[][]
+     * @var array<string, array<PlayStreamInterface>>
      */
     static public array $playerStream = [];
 
-    /**
-     * @param string $path
-     * @return array|PlayStreamInterface[]
-     */
     static public function getPlayStreams(string $path): array
     {
         return self::$playerStream[$path] ?? [];
     }
 
-
-    /**
-     * @param string $path
-     * @param int $objId
-     */
     static protected function delPlayerStream(string $path, int $objId): void
     {
         unset(self::$playerStream[$path][$objId]);
-        //一个播放设备都没有
-        if (self::hasPublishStream($path) && count(self::getPlayStreams($path)) == 0) {
+        //一个播放设备都没有（且非多进程 play 模式）时移除帧监听
+        if (self::hasPublishStream($path) && count(self::getPlayStreams($path)) == 0
+            && !self::getFrameBus() instanceof SharedMemoryFrameBusPublisher) {
             $p_stream = self::getPublishStream($path);
             $p_stream->removeListener('on_frame', self::class . '::publisherOnFrame');
             $p_stream->is_on_frame = false;
         }
     }
 
-    /**
-     * @param PlayStreamInterface $playerStream
-     */
     static protected function addPlayerStream(PlayStreamInterface $playerStream): void
     {
-
         $path = $playerStream->getPlayPath();
         $objIndex = spl_object_id($playerStream);
-
 
         if (!isset(self::$playerStream[$path])) {
             self::$playerStream[$path] = [];
         }
-
         self::$playerStream[$path][$objIndex] = $playerStream;
 
         if (self::hasPublishStream($path)) {
@@ -211,34 +466,58 @@ class MediaServer
                 $p_stream->is_on_frame = true;
             }
         }
-
     }
 
+    // ── 帧扇出 ──
 
     /**
-     * @param PublishStreamInterface $publisher
-     * @param MediaFrame $frame
+     * on_frame 事件入口。委托给 FrameBus，
+     * 单进程时直接扇出，多进程时写共享内存。
      */
     static function publisherOnFrame(MediaFrame $frame, PublishStreamInterface $publisher): void
     {
-        // 同一帧扇出给多个播放端时，首个播放端组包，其余直接复用其结果，
-        // 只改写与连接相关的字段（如 RTMP 的 streamId）。
+        self::getFrameBus()->publish($frame, $publisher);
+    }
+
+    /**
+     * 单进程扇出：同一帧发给本进程所有播放端。
+     * 首个播放端组包，其余直接复用其结果（PlayPackCache）。
+     */
+    static public function sendToPlayers(MediaFrame $frame, PublishStreamInterface $publisher): void
+    {
+        self::sendToPlayersByPath($frame, $publisher->getPublishPath());
+    }
+
+    /**
+     * 按 path 扇出（多进程 play 进程用，无需 publisher 对象）。
+     */
+    static public function sendToPlayersByPath(MediaFrame $frame, string $path): void
+    {
         $playPackCache = null;
-        foreach (self::getPlayStreams($publisher->getPublishPath()) as $playStream) {
+        foreach (self::getPlayStreams($path) as $playStream) {
             if (!$playStream->isPlayerIdling()) {
                 $playPackCache = $playStream->frameSend($frame, $playPackCache);
             }
         }
     }
 
+    // ── 推流接入 / 播放接入 ──
 
     /**
-     * @param PublishStreamInterface $stream
-     * @return bool
+     * 注册推流（RTMP publish / HTTP-FLV publish 入口）。
+     * 跨进程查重已由入口向 control 完成（publish.req）；这里做本进程注册。
+     *
+     * @return bool false = 本进程已存在同路径推流
      */
     static public function addPublish(PublishStreamInterface $stream): bool
     {
         $path = $stream->getPublishPath();
+
+        if (isset(self::$publishStream[$path])) {
+            logger()->warning('Stream {path} already publishing, reject duplicate publisher', ['path' => $path]);
+            return false;
+        }
+
         $stream->is_on_frame = false;
 
         $stream->on('on_publish_ready', function () use ($path) {
@@ -249,11 +528,10 @@ class MediaServer
             }
         });
 
-        if (count(self::getPlayStreams($path)) > 0) {
+        if (count(self::getPlayStreams($path)) > 0 || self::getFrameBus() instanceof SharedMemoryFrameBusPublisher) {
             $stream->on('on_frame', self::class . '::publisherOnFrame');
             $stream->is_on_frame = true;
         }
-
 
         $stream->on('on_close', function () use ($path) {
             foreach (self::getPlayStreams($path) as $playStream) {
@@ -262,9 +540,12 @@ class MediaServer
 
             self::delPublishStream($path);
 
+            // 推流结束通知（fire-and-forget，control 广播 notify.unpublish）
+            self::$registryClient->send('publish.end', ['path' => $path]);
+
         });
 
-        //录像
+        //录像（单进程模式；多进程下录像由独立 record 进程负责）
         if (RecorderManager::isEnabled($path)) {
             $recorder = new Mp4Recorder($stream);
             $stream->on('on_frame', [$recorder, 'onFrame']);
@@ -273,46 +554,45 @@ class MediaServer
 
         self::addPublishStream($stream);
 
-        logger()->info(" add publisher {path}", ['path' => $path]);
+        logger()->info(' add publisher {path}', ['path' => $path]);
 
         return true;
-
     }
 
     /**
-     * @param PlayStreamInterface $playerStream
+     * 播放端接入。多进程 play 进程先向 control 订阅（协议 4.2）：
+     * publishing 立即消费；awaiting 挂起等推流开始（10s 超时关闭）；
+     * 拒绝则关闭该路播放。
      */
     static public function addPlayer(PlayStreamInterface $playerStream): void
     {
-
         $objIndex = spl_object_id($playerStream);
         $path = $playerStream->getPlayPath();
 
-        //on close event
-        $playerStream->on("on_close", function () use ($path, $objIndex) {
-            //echo "play on close", PHP_EOL;
+        $playerStream->on('on_close', function () use ($path, $objIndex) {
             self::delPlayerStream($path, $objIndex);
         });
 
         self::addPlayerStream($playerStream);
 
-        //判断当前是否有对应的推流设备
+        // 多进程 play 进程：向 control 订阅这路流
+        // 同一进程对同一路流只订阅一次（consumer 侧另有幂等兜底）
+        if (self::$processRole === 'play' && self::$frameBusConsumer !== null
+            && !self::$frameBusConsumer->isSubscribed($path)) {
+            self::$frameBusConsumer->subscribeStream($path);
+            self::$frameBusConsumer->onPlayerClose(function (string $p) {
+                foreach (self::getPlayStreams($p) as $ps) {
+                    $ps->playClose();
+                }
+            });
+        }
+
+        // 本地已有推流（单进程模式 / play 进程已激活该流）→ 立即开始
         if (self::hasPublishStream($path)) {
             $playerStream->startPlay();
         }
 
-        logger()->info(" add player {path}", ['path' => $path]);
-
+        logger()->info(' add player {path}', ['path' => $path]);
     }
-
-    /**
-     * @param VerifyAuthStreamInterface $stream
-     * @return bool
-     */
-    static public function verifyAuth(VerifyAuthStreamInterface $stream): bool
-    {
-        return true;
-    }
-
 
 }

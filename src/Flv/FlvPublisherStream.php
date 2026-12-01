@@ -16,8 +16,7 @@ use MediaServer\MediaReader\MetaDataFrame;
 use MediaServer\MediaReader\VideoFrame;
 use MediaServer\PushServer\PublishStreamInterface;
 use MediaServer\Utils\BinaryStream;
-use React\Stream\ReadableStreamInterface;
-use Workerman\Timer;
+use Workerman\Connection\TcpConnection;
 
 class FlvPublisherStream extends EventEmitter implements PublishStreamInterface
 {
@@ -27,10 +26,7 @@ class FlvPublisherStream extends EventEmitter implements PublishStreamInterface
 
     public string $id = '';
 
-    /**
-     * @var EventEmitter|ReadableStreamInterface
-     */
-    private EventEmitter|ReadableStreamInterface $input;
+    private EventEmitter|TcpConnection $input;
     private bool $closed = false;
 
 
@@ -82,7 +78,11 @@ class FlvPublisherStream extends EventEmitter implements PublishStreamInterface
     public int $videoHeight = 0;
     public int|float $videoFps = 0;
     public int $videoCount = 0;
-    public ?int $videoFpsCountTimer = null;
+
+    /**
+     * fps 探测中标记：首个视频帧置 true，由全局 fps Timer 结算 videoFps。
+     */
+    public bool $videoFpsCountPending = false;
 
     public string $videoProfileName = '';
     public int|float $videoLevel = 0;
@@ -92,6 +92,15 @@ class FlvPublisherStream extends EventEmitter implements PublishStreamInterface
 
 
     public int $startTimestamp = 0;
+    public int $bytesRead = 0;
+    public float $bytesReadRate = 0;
+
+    /**
+     * 统计窗口基线：窗口起始时的累计字节数与时间戳。
+     * bytesReadRate = 窗口内字节增量 × 8 ÷ 窗口时长（bps）。
+     */
+    private int $statsWindowBytes = 0;
+    private float $statsWindowTime = 0.0;
 
 
     /**
@@ -116,19 +125,21 @@ class FlvPublisherStream extends EventEmitter implements PublishStreamInterface
 
     /**
      * FlvStream constructor.
-     * @param EventEmitter|ReadableStreamInterface $input
+     * @param EventEmitter|TcpConnection $input
      * @param string $path
      */
-    public function __construct(EventEmitter|ReadableStreamInterface $input, string $path)
+    public function __construct(EventEmitter|TcpConnection $input, string $path)
     {
         //先随机生成个id
         $this->id = generateNewSessionID();
         $this->input = $input;
         $this->publishPath = $path;
         $this->startTimestamp = timestamp();
-        $input->on('data', [$this, 'onStreamData']);
-        $input->on('error', [$this, 'onStreamError']);
-        $input->on('close', [$this, 'onStreamClose']);
+        if ($input instanceof EventEmitter) {
+            $input->on('data', [$this, 'onStreamData']);
+            $input->on('error', [$this, 'onStreamError']);
+            $input->on('close', [$this, 'onStreamClose']);
+        }
         $this->buffer = new BinaryStream();
     }
 
@@ -143,6 +154,27 @@ class FlvPublisherStream extends EventEmitter implements PublishStreamInterface
 
 
     /**
+     * 结算 5s 统计窗口，口径与 RTMP 推流一致。
+     *
+     * @return void
+     */
+    public function updateDataStats(): void
+    {
+        $now = microtime(true);
+        if ($this->statsWindowTime <= 0) {
+            $this->statsWindowBytes = $this->bytesRead;
+            $this->statsWindowTime = $now;
+            return;
+        }
+        $elapsed = $now - $this->statsWindowTime;
+        if ($elapsed > 0) {
+            $this->bytesReadRate = ($this->bytesRead - $this->statsWindowBytes) * 8 / $elapsed;
+        }
+        $this->statsWindowBytes = $this->bytesRead;
+        $this->statsWindowTime = $now;
+    }
+
+    /**
      * @param string $data
      * @throws Exception
      * @internal
@@ -151,6 +183,7 @@ class FlvPublisherStream extends EventEmitter implements PublishStreamInterface
     {
         //若干秒后没有收到数据断开
         $this->buffer->push($data);
+        $this->bytesRead += strlen($data);
         switch ($this->steamStatus) {
             case self::FLV_STATE_FLV_HEADER:
                 if ($this->buffer->has(9)) {
@@ -250,13 +283,9 @@ class FlvPublisherStream extends EventEmitter implements PublishStreamInterface
                 }
 
                 if ($this->videoFps === 0) {
-                    //当前帧为第0
-                    if ($this->videoCount++ === 0) {
-                        $this->videoFpsCountTimer = Timer::add(5, function () {
-                            $this->videoFps = ceil($this->videoCount / 5);
-                            $this->videoFpsCountTimer = null;
-                        }, [], false);
-                    }
+                    // 探测 fps：首帧起 5s 后采样一次，由全局 fps Timer 结算（见 enableConnectionTimers）
+                    $this->videoCount++;
+                    $this->videoFpsCountPending = true;
                 }
 
                 if ($videoFrame->isHEVC()) {
@@ -388,13 +417,9 @@ class FlvPublisherStream extends EventEmitter implements PublishStreamInterface
 
         $this->buffer = null;
         $this->gopCacheQueue = [];
-        $this->input->close();
-
-        if ($this->videoFpsCountTimer) {
-            Timer::del($this->videoFpsCountTimer);
-            $this->videoFpsCountTimer = null;
+        if ($this->input instanceof TcpConnection) {
+            $this->input->close();
         }
-
 
         $this->emit('on_close');
         $this->removeAllListeners();
@@ -474,16 +499,22 @@ class FlvPublisherStream extends EventEmitter implements PublishStreamInterface
     {
         return [
             "id"=>$this->id,
+            "bytesRead"=>$this->bytesRead,
+            "bytesReadRate"=>$this->bytesReadRate,
             "startTimestamp"=>$this->startTimestamp,
+            "currentTimestamp"=>timestamp(),
             "publishStreamPath" => $this->publishPath,
+            "hasAudio"=>$this->hasAudio,
+            "hasVideo"=>$this->hasVideo,
             "videoWidth" => $this->videoWidth,
             "videoHeight" => $this->videoHeight,
-            "videoFps" => $this->videoFps,
+            "videoFps" => (int)$this->videoFps,
             "videoCodecName" => $this->videoCodecName,
             "videoProfileName" => $this->videoProfileName,
             "videoLevel" => $this->videoLevel,
             "audioSamplerate" => $this->audioSamplerate,
             "audioChannels" => $this->audioChannels,
+            "audioProfileName"=>$this->audioProfileName,
             "audioCodecName" => $this->audioCodecName,
         ];
     }

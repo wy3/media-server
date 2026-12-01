@@ -11,16 +11,14 @@ use MediaServer\MediaReader\MediaFrame;
 use MediaServer\MediaReader\MetaDataFrame;
 use MediaServer\MediaReader\VideoFrame;
 use MediaServer\PushServer\DuplexMediaStreamInterface;
-use MediaServer\PushServer\VerifyAuthStreamInterface;
 use MediaServer\Utils\WMBufferStream;
-use Workerman\Timer;
 
 
 /**
  * Class RtmpStream
  * @package MediaServer\Rtmp
  */
-class RtmpStream extends EventEmitter implements DuplexMediaStreamInterface, VerifyAuthStreamInterface
+class RtmpStream extends EventEmitter implements DuplexMediaStreamInterface
 {
 
     use RtmpHandshakeTrait,
@@ -89,10 +87,8 @@ class RtmpStream extends EventEmitter implements DuplexMediaStreamInterface, Ver
     /**
      * @var int|null
      */
-    public ?int $pingTimer = null;
-
     /**
-     * @var int ping interval
+     * @var int ping 间隔（秒）。全局 ping Timer 按此间隔给每个活跃连接发 User Control ping。
      */
     public int $pingTime = 60;
     public ?array $bitrateCache = null;
@@ -128,7 +124,13 @@ class RtmpStream extends EventEmitter implements DuplexMediaStreamInterface, Ver
     public int $videoHeight = 0;
     public int|float $videoFps = 0;
     public int $videoCount = 0;
-    public ?int $videoFpsCountTimer = null;
+
+    /**
+     * fps 探测中标记：首个视频帧置 true，由全局 fps Timer 结算 videoFps。
+     * 取代旧实现「每路一个一次性 Timer」。
+     */
+    public bool $videoFpsCountPending = false;
+
     public string $videoProfileName = '';
     public int|float $videoLevel = 0;
 
@@ -179,11 +181,22 @@ class RtmpStream extends EventEmitter implements DuplexMediaStreamInterface, Ver
      */
     protected ?WMBufferStream $buffer = null;
 
-    public ?int $dataCountTimer = null;
     public int $frameCount = 0;
     public float $frameTimeCount = 0;
     public int $bytesRead = 0;
     public float $bytesReadRate = 0;
+
+    /**
+     * 统计窗口基线：窗口起始时的累计字节数与时间戳。
+     * bytesReadRate = 窗口内字节增量 / 窗口时长（瞬时速率，非累计平均）。
+     */
+    protected int $statsWindowBytes = 0;
+    protected float $statsWindowTime = 0.0;
+
+    /**
+     * 上次收到 ping 请求的时间戳（timestamp() 口径），供全局 ping Timer 判断保活间隔。
+     */
+    public int $lastPingAt = 0;
 
     /**
      * PlayerStream constructor.
@@ -200,22 +213,46 @@ class RtmpStream extends EventEmitter implements DuplexMediaStreamInterface, Ver
         $bufferStream->on('onData', [$this, 'onStreamData']);
         $bufferStream->on('onError', [$this, 'onStreamError']);
         $bufferStream->on('onClose', [$this, 'onStreamClose']);
+    }
 
-        /*
-         *  统计数据量代码
-         *
-         */
-        $this->dataCountTimer = Timer::add(5, function () {
-            $avgTime = $this->frameTimeCount / ($this->frameCount ?: 1);
-            $avgPack = $this->frameCount / 5;
-            $packPs = (1 / ($avgTime ?: 1));
-            // $s=$packPs/$avgPack;
-            $this->frameCount = 0;
-            $this->frameTimeCount = 0;
-            $this->bytesRead = $this->buffer->connection->bytesRead;
-            $this->bytesReadRate = $this->bytesRead / (timestamp() - $this->startTimestamp) * 1000;
-            //logger()->info("[rtmp on data] {$packPs} pps {$avgPack} ps {$s} stream");
-        });
+    /**
+     * 结算本连接的 5s 统计窗口（由 MediaServer 的全局 Timer 周期调用，不再每连接挂 Timer）。
+     *
+     * 统计三个量：
+     *  - frameCount / frameTimeCount：窗口内 onData 调用次数与累计耗时（解析耗时观测）
+     *  - bytesRead：连接累计接收字节
+     *  - bytesReadRate：窗口字节增量 / 窗口时长（bps）。
+     *    旧实现用「累计字节 ÷ 累计时长」是平均速率而非瞬时速率，窗口化后修正。
+     *
+     * @return void
+     */
+    public function updateDataStats(): void
+    {
+        $this->frameCount = 0;
+        $this->frameTimeCount = 0;
+
+        $connection = $this->buffer->connection ?? null;
+        if ($connection === null) {
+            return;
+        }
+
+        $now = microtime(true);
+        if ($this->statsWindowTime <= 0) {
+            // 首个窗口：只建基线，不产出速率
+            $this->statsWindowBytes = $connection->bytesRead;
+            $this->statsWindowTime = $now;
+            $this->bytesRead = $connection->bytesRead;
+            return;
+        }
+
+        $elapsed = $now - $this->statsWindowTime;
+        $curBytes = $connection->bytesRead;
+        if ($elapsed > 0) {
+            $this->bytesReadRate = (int)(($curBytes - $this->statsWindowBytes) * 8 / $elapsed);
+        }
+        $this->bytesRead = $curBytes;
+        $this->statsWindowBytes = $curBytes;
+        $this->statsWindowTime = $now;
     }
 
     public function onStreamData(): void
