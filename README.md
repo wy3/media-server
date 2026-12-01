@@ -227,35 +227,9 @@ stability.
 PHP 8.3.6 / event 3.2.0), 1080p30 4096 kb/s, Linux ffmpeg `-c copy` push
 (`-f tee -use_fifo 1`), srs-bench `sb_rtmp_load` pull, recording disabled.
 
-### Pull capacity by play-worker count
+### Latest benchmark data (WSL2)
 
-| Play workers | Capacity (streams) | Avg CPU / worker | Memory (ws) | Note |
-|---|---|---|---|---|
-| 1 | 950 | ~99% | 102 MB | single play ceiling |
-| 2 | 1600 | ~95% | 69 MB | near-linear |
-| 5 | 3000 | 98% | 160 MB | best per-worker efficiency (~600/worker) |
-| 6 | **3599** | 103% | 196 MB | **best overall capacity** |
-| 8 | 3200 | 100% | 231 MB | system-level overhead appears (sys 80–99%) |
-| 10 | 4000 | 86% | 288 MB | highest total, but only ~400/worker |
-
-**Recommended**: 5–6 play workers. Beyond that, per-worker efficiency drops
-sharply as system-level costs (scheduling, client-side stress tool, NIC)
-dominate. JIT makes no difference to pull capacity (bottleneck is socket I/O).
-
-### Push capacity (1 ingest worker)
-
-| Config | Capacity | Avg CPU | Memory |
-|---|---|---|---|
-| Default | 800 | 90.5% | 931 MB |
-| JIT enabled (`opcache.jit=tracing`) | 800 | **82.4%** | 953 MB |
-
-Each push costs ~1.15 MB (GOP cache) and ~0.11% CPU. **Enabling JIT cuts
-push-path CPU by ~9%** (FLV parsing is JIT-compiled) at a small memory cost —
-recommended for ingest workers. Disabling GC showed no meaningful benefit.
-
-### Native Workerman multi-process + CPU pinning (WSL, latest)
-
-The server now runs as native Workerman multi-process (`php start.php start`
+The server runs as native Workerman multi-process (`php start.php start`
 with `$worker->count` + `reusePort`). On Linux, workers can be pinned to
 **physical cores** (`MP_CPU_AFFINITY=1`; control→core 0, ingest→core 2,4,...,
 clients→remaining cores), avoiding SMT sibling contention.
@@ -263,10 +237,10 @@ clients→remaining cores), avoiding SMT sibling contention.
 Test stream: **H.264 1920×1080 @ 30fps, 4096 kbps video + AAC 128 kbps audio
 (4.151 Mbps per stream, 30 s sample, `-c copy` push)**.
 
-| Direction | Workers | Streams | CPU/worker | Measured throughput | Ratio |
+| Direction | Workers | Streams | CPU/worker | Measured throughput | Result |
 |---|---|---|---|---|---|
-| Push | ingest=8 | **6400** | 60.9% | **26.99 Gbps** | 0 errors |
-| Pull | play=8 | **6000** | 21-22% | **25.69 Gbps** | 100% held |
+| Push | ingest=8 | **6400** | 60.9% | **26.99 Gbps** | 0 drops / 0 errors |
+| Pull | play=8 | **6000** | 21–22% | **25.69 Gbps** | 100% held |
 
 > Throughput is read from loopback interface byte counters, which run about
 > 3-5% above the FLV output bitrate ffmpeg reports (4.1645 Mbps/stream).
@@ -366,7 +340,7 @@ record/           Recording output (git-ignored)
 - Pushing H.265 requires ffmpeg 7.x or newer (older builds cannot emit Enhanced RTMP)
 - Multi-process deployment: control / ingest / play / admin / record run as separate single-purpose workers; add play workers to scale playback and ingest workers to scale publishing
 - **The default `select` event loop on Windows hangs the entire process past ~253 connections**; install the `event` extension (see [Requirements](#requirements)). Linux uses epoll and is unaffected
-- Capacity ceiling per worker (1080p30 4 Mbps): ~950 pull streams or ~800 push streams; plan for 50% (~500 pull / ~400 push per worker) in production. See [Performance Benchmarks](#performance-benchmarks)
+
 - The latency measurement method is only accurate to ±30 ms — it can detect order-of-magnitude degradation but not fine differences
 - Streams that add or drop a track mid-flight are not handled (a mid-stream track switch can corrupt the active segment)
 - The sample table for a playback request is built in memory, so very long ranges are best avoided; always bound `end` for long recordings
