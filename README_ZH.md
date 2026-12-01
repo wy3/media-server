@@ -62,9 +62,9 @@
 
 ### 管理后台
 
-- 入口：`http://<host>:18080/admin/`
+- 入口：`http://<host>:18099/admin/`
 - Token 登录鉴权（进程内 token，默认有效期 24 小时，服务重启后失效）
-- 面板：仪表盘、直播管理、录像管理（含指定时间回放）、系统设置
+- 面板：仪表盘、直播管理（实时码率与流详情）、录像管理（含指定时间回放）、系统设置
 - 中英双语界面，右上角切换语言，选择记录在浏览器 localStorage
 
 ### E2E 测试
@@ -75,7 +75,7 @@
 
 - PHP >= 8.2（已在 PHP 8.4 验证），扩展：`json`
 - Composer
-- 可选：`event` 扩展
+- 扩展：`shmop`（多进程共享内存）；Linux 使用 epoll，无需额外事件扩展
   - **Windows 强烈建议**：默认 `select` 事件循环在约 253 连接后整个进程卡死（连 HTTP API 都不响应），装 `event` 后可支撑 1000+ 连接
   - Linux 用 epoll，无此限制；装 `event` 仍有收益
   - 注意：`ev` 在 Windows 上**不可用**（监视 socket 报 `WSAENOTSOCK`），必须用 `event`
@@ -99,7 +99,7 @@ php start.php
 | 管理后台 | `$adminHttpHost` / `$adminHttpPort` | `0.0.0.0:18099` |
 | 注册中心 | `$registryHost` / `$registryPort` | `0.0.0.0:18090` |
 
-推流与拉流各自独立监听。`$ingestCount` / `$playCount` / `$recordCount` 控制进程数（多实例时端口按 `+10` 递增）。
+推流与拉流各自独立监听。`$ingestCount` / `$playCount` / `$recordCount` 控制 worker 数；环境变量 `MP_INGEST_*_PORT` / `MP_PLAY_*_PORT` 可覆盖监听端口。
 
 ### 推流
 
@@ -119,7 +119,7 @@ Web 播放可配合 [mpegts.js](https://github.com/xqq/mpegts.js)、[Aliplayer](
 
 ### 管理后台
 
-浏览器打开 `http://127.0.0.1:18080/admin/`，默认账号在 `start.php` 中配置。
+浏览器打开 `http://127.0.0.1:18099/admin/`，默认账号在 `start.php` 中配置。
 
 ## 界面预览
 
@@ -261,8 +261,8 @@ PHP 8.3.6 / event 3.2.0）、1080p30 4096 kb/s、Linux ffmpeg `-c copy` 推流
 
 | 方向 | 进程数 | 路数 | CPU/进程 | 实测吞吐 | 比值 |
 |---|---|---|---|---|---|
-| 推流 | ingest=8 | **4000** | 93.4% | **17.28 Gbps** | 104% |
-| 拉流 | play=8 | **6000** | 21-22% | **25.69 Gbps** | 103% |
+| 推流 | ingest=8 | **6400** | 60.9% | **26.99 Gbps** | 0 错误 |
+| 拉流 | play=8 | **6000** | 21-22% | **25.69 Gbps** | 100% 保持 |
 
 > 吞吐读的是回环接口字节计数，比 ffmpeg 自报的 FLV 输出码率
 > （4.1645 Mbps/路）高约 3-5%。已排除回环双计、TCP/IP 头、chunk 头
@@ -283,7 +283,7 @@ PHP 8.3.6 / event 3.2.0）、1080p30 4096 kb/s、Linux ffmpeg `-c copy` 推流
 
 > 注意：`use_fifo=1` 是关键——不加时单进程建连仅约 6 路/秒。
 
-完整数据、测试方法、高并发 bug 修复说明见
+完整数据与测试方法见
 [tests/bench/RESULTS.md](tests/bench/RESULTS.md)，
 用 `tests/bench/ramp_push_linux.sh` 与 `tests/bench/hold_pull.sh` 复现。
 
@@ -294,7 +294,7 @@ PHP 8.3.6 / event 3.2.0）、1080p30 4096 kb/s、Linux ffmpeg `-c copy` 推流
 | [docs/rtmp-parsing-performance.md](docs/rtmp-parsing-performance.md) | RTMP 解析热路径剖析 |
 | [docs/performance-improvements.md](docs/performance-improvements.md) | 压测瓶颈分析与改进方案（含实测开销拆解与优先级） |
 | [tests/bench/PROCEDURE.md](tests/bench/PROCEDURE.md) | 完整测试流程、环境准备、指标口径、常见问题 |
-| [tests/bench/RESULTS.md](tests/bench/RESULTS.md) | 全部原始数据与逐项分析（中文，含旧单进程基线与新多进程数据） |
+| [tests/bench/RESULTS.md](tests/bench/RESULTS.md) | 最新多进程性能数据与分析 |
 | [tests/bench/RESULTS_EN.md](tests/bench/RESULTS_EN.md) | Full data and analysis (English) |
 | [tests/bench/README.md](tests/bench/README.md) | 测试套件使用说明 |
 
@@ -359,9 +359,9 @@ record/           录像输出目录（已 git 忽略）
 - 仅支持 H.264 / H.265（HEVC）+ AAC 编码流，其它编码可能无法正常工作
 - 浏览器播放 H.265 依赖操作系统的 HEVC 解码能力：Windows 需安装「HEVC 视频扩展」，macOS / iOS Safari 原生支持，Chrome / Edge 走系统硬解；未安装时画面会静默黑屏（无报错），建议后台用 `video.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"')` 预检
 - H.265 推流推荐使用 ffmpeg 7.x 及以上（旧版无法输出 Enhanced RTMP）
-- 多进程部署：control / ingest / play / admin 各为单用途进程；增加 play 进程扩展拉流、增加 ingest 进程扩展推流（多实例端口按 `+10` 递增）
+- 多进程部署：control / ingest / play / admin / record 各为单用途 worker；增加 play worker 扩展拉流，增加 ingest worker 扩展推流
 - **Windows 默认 `select` 事件循环在约 253 连接后整个进程卡死**，必须安装 `event` 扩展（见[环境要求](#环境要求)）；Linux 用 epoll 无此问题
-- 单进程容量上限（1080p30 4Mbps）：拉流约 950 路 / 推流约 800 路；生产建议按 50% 规划（每进程拉流 ~500 / 推流 ~400），详见[性能基准](#性能基准)
+
 - 时延测试方法精度有限（±30ms），仅能检测数量级劣化，不能用于精细对比
 - 推流过程中增删轨道未做处理（中途切换轨道会损坏当前分段）
 - 回放请求的样本表在内存中构建，超长时间范围建议限制 `end`，避免内存与耗时膨胀

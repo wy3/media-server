@@ -62,9 +62,9 @@
 
 ### Admin console
 
-- Served at `http://<host>:18080/admin/`
+- Served at `http://<host>:18099/admin/`
 - Token-based login (in-process token, default TTL 24 hours, invalidated on restart)
-- Panels: dashboard, live streams, recordings (with time-range playback), settings
+- Panels: dashboard, live streams (bitrate and detailed stream info), recordings (with time-range playback), settings
 - Chinese / English UI, switchable from the top-right selector and remembered in browser localStorage
 
 ### E2E tests
@@ -75,7 +75,7 @@
 
 - PHP >= 8.2 (tested on PHP 8.4), extension: `json`
 - Composer
-- Optional: `event` extension
+- Required for multi-process: `shmop` extension
   - **Strongly recommended on Windows**: the default `select` event loop hangs the entire process past ~253 connections (even the HTTP API stops responding). With `event` it handles 1000+ connections
   - Linux uses epoll and has no such limit; `event` still helps
   - Note: `ev` does **not** work on Windows (watching sockets raises `WSAENOTSOCK`); you must use `event`
@@ -99,7 +99,7 @@ All services run in multi-process mode. Listen addresses/ports and process count
 | Admin | `$adminHttpHost` / `$adminHttpPort` | `0.0.0.0:18099` |
 | Registry | `$registryHost` / `$registryPort` | `0.0.0.0:18090` |
 
-Publish and playback have independent listeners. `$ingestCount` / `$playCount` / `$recordCount` control worker counts (extra instances offset ports by `+10`).
+Publish and playback have independent listeners. `$ingestCount` / `$playCount` / `$recordCount` control worker counts; `MP_INGEST_*_PORT` / `MP_PLAY_*_PORT` override the listen ports.
 
 ### Publish
 
@@ -119,7 +119,7 @@ For web playback use [mpegts.js](https://github.com/xqq/mpegts.js) or [Aliplayer
 
 ### Admin console
 
-Open `http://127.0.0.1:18080/admin/` in a browser. The default account is configured in `start.php`.
+Open `http://127.0.0.1:18099/admin/` in a browser. The default account is configured in `start.php`.
 
 ## Screenshots
 
@@ -265,8 +265,8 @@ Test stream: **H.264 1920×1080 @ 30fps, 4096 kbps video + AAC 128 kbps audio
 
 | Direction | Workers | Streams | CPU/worker | Measured throughput | Ratio |
 |---|---|---|---|---|---|
-| Push | ingest=8 | **4000** | 93.4% | **17.28 Gbps** | 104% |
-| Pull | play=8 | **6000** | 21-22% | **25.69 Gbps** | 103% |
+| Push | ingest=8 | **6400** | 60.9% | **26.99 Gbps** | 0 errors |
+| Pull | play=8 | **6000** | 21-22% | **25.69 Gbps** | 100% held |
 
 > Throughput is read from loopback interface byte counters, which run about
 > 3-5% above the FLV output bitrate ffmpeg reports (4.1645 Mbps/stream).
@@ -299,7 +299,7 @@ methodology, concurrency bug fixes and caveats; use
 | [docs/rtmp-parsing-performance.md](docs/rtmp-parsing-performance.md) | RTMP parsing hot-path analysis |
 | [docs/performance-improvements.md](docs/performance-improvements.md) | Bottleneck analysis from benchmarks and prioritized improvement plan |
 | [tests/bench/PROCEDURE.md](tests/bench/PROCEDURE.md) | Full test procedure, setup, metric definitions, FAQ |
-| [tests/bench/RESULTS.md](tests/bench/RESULTS.md) | Raw data and analysis (Chinese, historic single-process baselines + new multi-process) |
+| [tests/bench/RESULTS.md](tests/bench/RESULTS.md) | Latest multi-process benchmark data and analysis |
 | [tests/bench/RESULTS_EN.md](tests/bench/RESULTS_EN.md) | Full data and analysis (English) |
 | [tests/bench/README.md](tests/bench/README.md) | Benchmark suite usage |
 
@@ -364,7 +364,7 @@ record/           Recording output (git-ignored)
 - Only H.264 / H.265 (HEVC) + AAC streams are supported; other codecs may not work
 - Browser playback of H.265 depends on OS-level HEVC decoding: on Windows the "HEVC Video Extensions" package must be installed, macOS / iOS Safari support it natively, and Chrome / Edge use the system decoder. Without it the video silently renders black (no error), so pre-flight with `video.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"')`
 - Pushing H.265 requires ffmpeg 7.x or newer (older builds cannot emit Enhanced RTMP)
-- Multi-process deployment: control / ingest / play / admin run as separate single-purpose workers; add play workers to scale playback and ingest workers to scale publishing (extra instances offset ports by `+10`)
+- Multi-process deployment: control / ingest / play / admin / record run as separate single-purpose workers; add play workers to scale playback and ingest workers to scale publishing
 - **The default `select` event loop on Windows hangs the entire process past ~253 connections**; install the `event` extension (see [Requirements](#requirements)). Linux uses epoll and is unaffected
 - Capacity ceiling per worker (1080p30 4 Mbps): ~950 pull streams or ~800 push streams; plan for 50% (~500 pull / ~400 push per worker) in production. See [Performance Benchmarks](#performance-benchmarks)
 - The latency measurement method is only accurate to ±30 ms — it can detect order-of-magnitude degradation but not fine differences
