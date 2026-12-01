@@ -32,8 +32,8 @@
       en: 'Dashboard: stream count, playback connections, uptime and memory'
     },
     live: {
-      zh: '直播管理：分辨率、帧率、编码、播放数与内嵌预览',
-      en: 'Live streams: resolution, frame rate, codec and viewer counts'
+      zh: '直播管理：分辨率、帧率、编码、实时码率、播放数、流详情与内嵌预览',
+      en: 'Live streams: resolution, frame rate, codec, live bitrate, viewer counts, stream details and preview'
     },
     playback: {
       zh: '录像回放：选择起止时间，直接在浏览器里回看',

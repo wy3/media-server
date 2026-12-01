@@ -1,168 +1,62 @@
 # 多进程架构文档
 
-本目录按主题分册。**建议按顺序阅读**。
+本目录记录当前多进程架构、协议与最新客观数据。
 
 ## 文档导航
 
-| 文档 | 内容 | 状态 |
-|---|---|---|
-| [01-process-model.md](./01-process-model.md) | 进程池划分与职责 | ✅ 现行 |
-| [02-shared-memory.md](./02-shared-memory.md) | 共享内存扇出（数据面） | ✅ 现行 |
-| [03-ipc-and-state.md](./03-ipc-and-state.md) | 控制面通讯与共享状态 | ✅ 现行 |
-| [04-rejected-designs.md](./04-rejected-designs.md) | 被否决的方案与原因 | 📌 存档 |
-| [05-rollout-plan.md](./05-rollout-plan.md) | 落地阶段与风险 | ✅ 现行 |
-| [appendix-measurements.md](./appendix-measurements.md) | 全部实测原始数据 | 📌 存档 |
-| [appendix-antivirus.md](./appendix-antivirus.md) | 安全软件兼容性说明 | ⚠️ 必读 |
-
-## 结论速览
-
-**Linux：三个进程池 + 控制进程，用 `SO_REUSEPORT` 横向扩展。**
-**Windows：单进程降级。** 两者共用同一套 `FrameBus` 抽象，代码不分叉。
-
-| 维度 | 决策 |
+| 文档 | 内容 |
 |---|---|
-| 推流池 | 端口 **1935**，`reuseport`，N 个进程 |
-| 播放池 | 端口 **18080**，`reuseport`，M 个进程 |
-| 录像池 | 无端口，**K 个进程（按 path 哈希分片）** |
-| 控制进程 | 端口 **18081**，单实例 |
-| 帧如何跨进程 | 共享内存环形缓冲，**消费者由 UDP 组播 + EV_READ 唤醒** |
-| 录像丢帧 | **不丢帧**（背压 + 5s 超时兜底） |
-| 播放丢帧 | 允许（低延迟优先） |
+| [01-process-model.md](./01-process-model.md) | 当前进程模型、端口与容量数据 |
+| [02-shared-memory.md](./02-shared-memory.md) | 共享内存数据面与段布局 |
+| [03-ipc-and-state.md](./03-ipc-and-state.md) | 控制面协议与共享状态 |
+| [06-registry-protocol.md](./06-registry-protocol.md) | 流注册表协议 |
+
+## 启动入口
+
+| 场景 | 命令 | 说明 |
+|---|---|---|
+| Linux / WSL 正式部署 | `php start.php start` | Workerman 原生多 worker，`$worker->count` + `reusePort` |
+| Windows 开发/测试 | `php start_windows.php` | 通过 `proc_open` 拉起 `worker.php` 进程 |
+
+Windows 入口仅用于本地开发与联调；生产部署请使用 Linux / WSL 的 `start.php`。
+
+## 当前架构
+
+| 维度 | 当前实现 |
+|---|---|
+| 推流池 | 端口 **1935**，`reusePort`，N 个 ingest worker |
+| HTTP-FLV 推流 | 端口 **18081** |
+| 播放池 | 端口 **18080**，`reusePort`，M 个 play worker |
+| RTMP 播放 | 端口 **1936** |
+| 录像 | `recordCount` 个独立进程，无监听端口 |
+| 注册中心 | 端口 **18090**，单实例 control |
+| 管理后台 | 端口 **18099**，admin 进程提供静态页面、管理 API 与录像回放 |
+| 帧跨进程 | 共享内存帧总线；play/record 以 50ms 周期刷帧 |
+| 流注册与统计 | control 注册表；ingest 上报流详情，admin 查询聚合结果 |
 | 跨机器扩展 | 不支持 |
-| 单推流进程容量 | **1080p30 约 415 路 / 4K30 约 215 路**（单核 50% 负载） |
-| 单进程容量（1080p30 4Mbps） | **拉流 1000 路 / 推流 1200 路**（单核满载） |
-| 建议负载（50%） | **拉流 500 / 推流 600** |
-| Windows 连接上限 | **默认 253 后卡死**；装 `event` 可到 1000+ |
 
-## 为什么录像池也要多进程
+## 最新客观数据
 
-单线程事件循环下，**一路慢会拖慢全部**。实测：
+数据来源：[tests/bench/RESULTS.md](../../tests/bench/RESULTS.md)。
+测试环境：WSL2 + Workerman 原生多进程 + 1080p30 / 4.151 Mbps 样本。
 
-```
-场景 1：三路都快  → A: 0.000s  B: 0.000s  C: 0.000s
-场景 2：只有 A 慢  → A: 3.077s  B: 3.057s  C: 3.057s
-```
+| 方向 | 进程数 | 最新实测 | CPU | 吞吐 | 结果 |
+|---|---:|---:|---:|---:|---|
+| 推流 | ingest=8 | **6400 路** | 稳态平均 **60.9%** | **26.99 Gbps** | 0 断连 / 0 错误 |
+| 拉流 | play=8 | **6000 路** | 21–22% / 进程 | **25.69 Gbps** | 100% 保持 |
 
-即使 B/C 自身耗时为 0，也必须等待 A 的慢 IO 完成。
+推流侧通过 `MP_SHM_SLOTS_PER_ARENA=64` 启用 arena 多流共段，避免 `kernel.shmmni=4096` 限制。
+验证脚本：`tests/smoke.php`（53 项）、`verify_rtmp_chunk_parse.php`（41 项）、`verify_shm_arena.php`（18 项）全部通过；300 路推拉流全量解码 0 错误。
 
-因此录像**必须**：
+## 依赖
 
-1. 独立成进程（不与推流/播放同进程）
-2. **按 path 哈希分片到多个录像进程**（否则一个慢盘拖慢所有流）
-3. 背压收敛到单路流（不能一路慢就阻塞全部推流）
-
-## 为什么必须分成推流池和播放池
-
-`SO_REUSEPORT` 让内核**随机**分配连接。若推流和播放混在一个池里，
-播放请求可能落到没有该路流的进程上。
-
-因此用**两个不同端口**做隔离——内核按端口分别做负载均衡。
-
-## 核心简化：确定性 key
-
-播放进程**不需要查询**流在哪：
-
-```php
-$key = shmKeyForPath($path);   // crc32 推导，所有进程一致
-$shm = shmop_open($key, 'w', 0, 0);
-```
-
-| 旧设计 | 本设计 |
+| 类型 | 依赖 |
 |---|---|
-| Gateway 维护路由表 | **无路由表** |
-| 播放端查询 `path → worker` | **直接 attach** |
-| 需要 `query_route` 消息 | **不需要** |
-
-## 核心收益
-
-**只有一件事值得为多进程付出复杂度：录像写盘不再阻塞事件循环。**
-
-当前单进程下，录像 `fwrite` 落盘阻塞整个事件循环，直接表现为播放卡顿。
-拆出录像池后这个阻塞被隔离。
-
-## 演进过程
-
-```mermaid
-flowchart LR
-    A["socket 移交<br/>（技术可行）"] -->|"被 Defender 拦截<br/>VirTool:PHP/Remeshelsz.A"| B["Gateway 代理转发<br/>（安全但成瓶颈）"]
-    B -->|"Gateway 承担全部带宽<br/>职责未隔离"| C["共享内存扇出<br/>（采用）"]
-    C --> C1["消费者 Timer 轮询<br/>（Windows 实测 15ms）"]
-    C1 -->|"延迟高 + 尾帧问题"| C2["UDP 组播通知 + EV_READ<br/>（现行，5.9µs）"]
-    C2 --> D["推流池 / 播放池<br/>reuseport 多进程"]
-
-    style A stroke-dasharray: 5 5
-    style B stroke-dasharray: 5 5
-    style C1 stroke-dasharray: 5 5
-    style C2 stroke-width:2px
-    style D stroke-width:3px
-```
-
-详见 [04-rejected-designs.md](./04-rejected-designs.md)。
-
-## 前提验证状态
-
-| 前提 | 状态 |
-|---|---|
-| shmop 父子进程双向共享 | ✅ 已实测（Windows） |
-| 一帧被多进程并发读取且数据完整 | ✅ 已实测（2000 帧 × 2 消费者，0 损坏） |
-| 共享内存写入吞吐 | ✅ 已实测（5042 MB/s） |
-| **轮询成本** | ✅ 已实测（0.05 µs/次，仅作对照） |
-| **Timer 1ms 实际精度** | ✅ 已实测（Windows 15ms，event/select 都是，故否决） |
-| **UDP 组播多进程接收** | ✅ **已实测（Windows PHP 8.4，MCAST_JOIN_GROUP，2 进程各收 50/50）** |
-| **UDP EV_READ 注册 Workerman** | ✅ **已实测（event 循环，注册 OK）** |
-| **通知延迟** | ✅ **已实测（5.9 µs 中位，Timer 15ms 的 1/2542）** |
-| **组播吞吐** | ✅ **已实测（30,000 次/s，11% 单核；3 进程各收 17k/s）** |
-| **组播丢包** | ✅ **已实测零丢包（序号校验 30k/s × 30000 包 missing=0 dup=0），需 EV_READ + 大 RCVBUF** |
-| 消费者唤醒机制 | ✅ **决策：组播通知（每帧立即），见 02 文档 3.0 节** |
-| **单线程跨流拖累** | ✅ **已实测（一路慢拖慢全部）** |
-| **单推流进程容量** | ✅ **已实测（1080p30 每路 0.116% 单核，860 路满载）** |
-| **帧尺寸分布** | ✅ **已实测（4K 关键帧可达 257 KB）** |
-| **Windows 253 连接硬顶** | ✅ **已实测（`select` FD_SETSIZE 限制）** |
-| **`event` 扩展解除 253 限制** | ✅ **已实测（800 路 1080p30 全过，CPU 更低）** |
-| **`ev` 扩展在 Windows 不可用** | ✅ **已实测（socket 监视报 WSAENOTSOCK）** |
-| `SO_REUSEPORT` 在 Linux 的分流 | ⚠️ **未验证**（Windows 实测不分流） |
-| 录像背压（阻塞生产者） | ⚠️ 待实现验证 |
-| 关键帧回溯定位 | ⚠️ 待实现验证 |
-| Linux `shmop` 运行时 | ⚠️ 未验证（开发机为 Windows） |
-
-## 容量速查（单进程，仅用 1 核，1080p30 4096kb/s）
-
-**拉流（1 路推 + N 路拉）**：
-
-| 负载 | 连接数 | 内存 |
-|---|---|---|
-| 50% | **500** | 30 MB |
-| 80% | 800 | 35 MB |
-| 100%（实测上限） | **1000** | 36 MB |
-
-**推流（N 路并发推，不拉流）**：
-
-| 负载 | 路数 | 内存 |
-|---|---|---|
-| 50% | **600** | 700 MB |
-| 80% | 960 | 1.1 GB |
-| 100%（实测上限） | **1200** | 1.4 GB |
-
-**内存差异的原因**：拉流只需连接状态（36 KB/连接）；
-推流要缓存每路 GOP（约 1.17 MB/路，2s GOP × 30fps × 4Mbps）。
-**推流的内存是规划重点。**
-
-**时延**：帧级转发延迟约 **0~40ms**（1 帧以内），select 与 event 无实质差异。
-
-### 事件循环对比（同一机器实测）
-
-| 场景 | `select`（默认） | `event`（libevent） |
-|---|---|---|
-| 拉流上限 | **200 路** | **1000 路** |
-| 推流上限 | **200 路** | **1200 路** |
-| 失效方式 | **300 路时进程卡死**（连 HTTP API 都不响应） | 无 |
-| 时延 | 中位 −6 ms | 中位 −14 ms |
-
-**`select` 在 253 连接后不是拒绝新连接，而是整个事件循环停摆** ——
-进程还活着但完全不响应，比优雅降级更危险。
-
-> `ev`（libev）在 Windows 上**不可用** —— 监视 socket 报 `WSAENOTSOCK`，
-> 因为 PHP stream 的 fd 不是 WinSock `SOCKET` 句柄。
-> 必须用 `event`（自带 `EventUtil::getSocketFd()` 转换）。
-
-完整方法与原始数据见 [tests/bench/RESULTS.md](../../tests/bench/RESULTS.md)。
+| PHP | 8.2+ |
+| 扩展 | `ext-json` |
+| 多进程共享内存 | `ext-shmop` |
+| Composer | `workerman/workerman ^4.1` |
+| Composer | `evenement/evenement ^3.0` |
+| Composer | `apix/log ^1.2` |
+| 推流 / E2E | `ffmpeg` / `ffprobe` |
+| 后台前端 | 原生 JS，无 Node 构建步骤 |

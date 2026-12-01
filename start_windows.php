@@ -3,17 +3,15 @@
 declare(strict_types=1);
 
 /**
- * 多进程模式启动器（Windows / Linux 通用）。
+ * Windows 开发/测试启动器。
  *
- * 各服务的 host/port 与进程数统一从 MediaServer\ServerConfig 读取
- * （由 start.php 配置），推流（ingest）与拉流（play）彼此独立。
+ * Linux / WSL 生产部署请使用 Workerman 原生多 worker 入口：
+ *   php start.php start
  *
- * 用法：php start_multiprocess.php
+ * 本入口通过 proc_open 分别拉起 worker.php 的 control / admin / ingest /
+ * play / record 进程，仅用于 Windows 本地开发与联调。
  *
- * 职责：
- *   1. 启动 control 进程（流注册表 + 事件通知中心，监听 18090）
- *   2. 启动 N 个 ingest worker + M 个 play worker + K 个 record worker
- *   3. 监控子进程，退出时统一回收
+ * 用法：php start_windows.php
  */
 
 require_once __DIR__ . '/vendor/autoload.php';
@@ -48,7 +46,7 @@ if (!extension_loaded('shmop')) {
 }
 
 printf(
-    "Starting multi-process mode: ingest=%d play=%d record=%d\n"
+    "Starting Windows development mode: ingest=%d play=%d record=%d\n"
     . "  ingest rtmp=%s:%d  ingest http=%s:%d\n"
     . "  play rtmp=%s:%d  play http=%s:%d\n"
     . "  admin http=%s:%d  registry=%s:%d\n",
@@ -83,7 +81,9 @@ function spawnWorker(string $process, array $args, string $extDir, string $logDi
     if ($extDir !== '') {
         if ($isWindows) {
             $cmd .= ' -d extension_dir=' . escapeshellarg($extDir);
-            $cmd .= ' -d extension=sockets -d extension=event -d extension=shmop';
+            if (!extension_loaded('sockets')) $cmd .= ' -d extension=sockets';
+            if (!extension_loaded('event')) $cmd .= ' -d extension=event';
+            if (!extension_loaded('shmop')) $cmd .= ' -d extension=shmop';
         }
         // JIT（压测开关）
         if (getenv('MP_JIT') === '1') {

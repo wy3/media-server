@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PHP Media Server · 基于 PHP 的流媒体服务器（RTMP / HTTP-FLV / WS-FLV）</title>
-<meta name="description" content="基于 Workerman 的 PHP 流媒体服务器：RTMP / HTTP-FLV 推流，RTMP / HTTP-FLV / WS-FLV 播放，fMP4 录像与按毫秒指定时间回放，内置中英双语管理后台。单进程可支撑 1000 路拉流 / 1200 路推流。">
+<meta name="description" content="基于 Workerman 的 PHP 流媒体服务器：RTMP / HTTP-FLV 推流，RTMP / HTTP-FLV / WS-FLV 播放，fMP4 录像与按毫秒指定时间回放，中英双语管理后台与原生多 worker 部署。单 worker 可支撑 6000 路拉流 / 6400 路推流。">
 <meta name="keywords" content="PHP 流媒体服务器, RTMP 服务器, HTTP-FLV, WS-FLV, H.265, HEVC, fMP4 录像, 直播服务器, Workerman, PHP live streaming server">
 <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
 <meta name="author" content="wy3">
@@ -56,7 +56,9 @@
     "H.264 / H.265 (HEVC) + AAC",
     "fMP4 实时录像与分段索引",
     "按毫秒指定时间回放",
-    "内置中英双语管理后台"
+    "内置中英双语管理后台",
+    "Workerman 原生多 worker 部署",
+    "后台实时码率与流详情"
   ]
 }
 </script>
@@ -77,6 +79,7 @@
     <nav class="nav-links" aria-label="主导航">
       <a href="#flow">协议</a>
       <a href="#features">特性</a>
+      <a href="#deploy">部署</a>
       <a href="#shots">界面</a>
       <a href="#perf">性能</a>
       <a href="#start">快速开始</a>
@@ -106,8 +109,8 @@
           <a class="btn btn-outline" href="https://github.com/wy3/media-server" target="_blank" rel="noopener">在 GitHub 上查看</a>
         </div>
         <dl class="hero-stats">
-          <div><dt>1000</dt><dd>并发拉流 / 单进程</dd></div>
-          <div><dt>1200</dt><dd>并发推流 / 单进程</dd></div>
+          <div><dt>6000</dt><dd>并发拉流</dd></div>
+          <div><dt>6400</dt><dd>并发推流</dd></div>
           <div><dt>36 KB</dt><dd>每条拉流连接内存</dd></div>
           <div><dt>2 s</dt><dd>fMP4 分片粒度</dd></div>
         </dl>
@@ -157,30 +160,28 @@
             <p>RTMP 推流，或直接 POST FLV 数据</p>
           </div>
         </div>
-
         <div class="flow-arrow" aria-hidden="true">
           <svg viewBox="0 0 48 16" width="48" height="16"><path d="M0 8h40M34 3l6 5-6 5" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
         </div>
-
         <div class="flow-col">
           <div class="flow-node flow-core">
-            <span class="flow-tag">单进程事件循环</span>
-            <strong>Workerman</strong>
+            <span class="flow-tag">多 worker 事件循环</span>
+            <strong>media-server</strong>
             <p>FLV 解析 · GOP 缓存 · 分发 · 封装</p>
           </div>
         </div>
-
         <div class="flow-arrow" aria-hidden="true">
           <svg viewBox="0 0 48 16" width="48" height="16"><path d="M0 8h40M34 3l6 5-6 5" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
         </div>
-
-        <div class="flow-col flow-stack">
+        <div class="flow-col">
           <div class="flow-node">
             <span class="flow-tag">播放分发</span>
             <code>RTMP</code>
             <code>HTTP-FLV</code>
             <code>WS-FLV</code>
           </div>
+        </div>
+        <div class="flow-row2">
           <div class="flow-node">
             <span class="flow-tag">录像</span>
             <code>fMP4 分段</code>
@@ -188,13 +189,6 @@
           </div>
         </div>
       </div>
-
-      <div class="flow-result reveal">
-        <span class="flow-result-label">事后回放</span>
-        <code>GET /playback/live/stream?start=1788165249473&amp;end=1788165554005</code>
-        <span class="flow-result-note">服务端跨分段切片重封装，直接喂给 &lt;video&gt;</span>
-      </div>
-    </div>
   </section>
 
   <!-- ================= Features ================= -->
@@ -252,7 +246,7 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 4v5"/></svg>
           </span>
           <h3>内置管理后台</h3>
-          <p>包含仪表盘、直播预览、录像列表与时间回放、系统设置；token 鉴权，支持中英文切换。</p>
+          <p>包含仪表盘、实时码率、流详情、录像回放与系统设置；token 鉴权，支持中英文切换。</p>
         </article>
 
         <article class="card reveal">
@@ -274,13 +268,97 @@
     </div>
   </section>
 
+  <!-- ================= Deployment ================= -->
+  <section class="section section-alt" id="deploy">
+    <div class="wrap">
+      <header class="section-head reveal">
+        <p class="kicker">部署</p>
+        <h2>多 worker 架构</h2>
+        <p class="section-sub">Linux / WSL 使用 Workerman 原生 worker，count + reusePort 横向扩展；Windows 仅作为开发入口。</p>
+      </header>
+      <div class="arch-diagram reveal" role="img" aria-label="多 worker 媒体服务器架构：左侧多个 ingest，中间上方 control/admin、下方共享内存与 record，右侧多个 play">
+        <svg viewBox="0 0 1120 430" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <marker id="arrow-zh" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 0 L 10 5 L 0 10 z" fill="#60a5fa"/>
+            </marker>
+          </defs>
+
+          <rect class="arch-group" x="24" y="46" width="220" height="338" rx="18"/>
+          <text class="arch-group-title" x="134" y="76">Ingest workers</text>
+
+          <rect class="arch-node" x="50" y="118" width="168" height="54" rx="11"/><text class="arch-title" x="134" y="142">ingest #1</text><text class="arch-sub" x="134" y="160">RTMP / HTTP-FLV</text>
+          <rect class="arch-node" x="50" y="184" width="168" height="54" rx="11"/><text class="arch-title" x="134" y="208">ingest #2</text><text class="arch-sub" x="134" y="226">RTMP / HTTP-FLV</text>
+          <rect class="arch-node" x="50" y="250" width="168" height="54" rx="11"/><text class="arch-title" x="134" y="274">ingest #N</text><text class="arch-sub" x="134" y="292">reusePort</text>
+
+          <rect class="arch-group arch-group-mid" x="330" y="46" width="430" height="338" rx="18"/>
+          <text class="arch-group-title" x="545" y="76">共享状态与控制面</text>
+
+
+          <rect class="arch-node arch-control" x="380" y="112" width="150" height="62" rx="12"/>
+          <text class="arch-title" x="455" y="138">Control</text>
+          <rect class="arch-node arch-control" x="555" y="112" width="150" height="62" rx="12"/>
+          <text class="arch-title" x="630" y="138">Admin</text>
+
+          <rect class="arch-node arch-shm" x="400" y="196" width="290" height="74" rx="13"/>
+          <text class="arch-title" x="545" y="224">共享内存 FrameBus</text>
+          <text class="arch-sub" x="545" y="244">环形缓冲 / GOP / arena 槽位</text>
+
+          <text class="arch-group-sub" x="545" y="305">Record workers</text>
+          <rect class="arch-node" x="370" y="320" width="100" height="42" rx="10"/><text class="arch-sub" x="420" y="346">record #1</text>
+          <rect class="arch-node" x="495" y="320" width="100" height="42" rx="10"/><text class="arch-sub" x="545" y="346">record #2</text>
+          <rect class="arch-node" x="620" y="320" width="100" height="42" rx="10"/><text class="arch-sub" x="670" y="346">record #N</text>
+
+          <rect class="arch-group" x="850" y="46" width="246" height="338" rx="18"/>
+          <text class="arch-group-title" x="973" y="76">Play workers</text>
+
+          <rect class="arch-node" x="876" y="118" width="194" height="54" rx="11"/><text class="arch-title" x="973" y="142">play #1</text><text class="arch-sub" x="973" y="160">HTTP-FLV / WS-FLV</text>
+          <rect class="arch-node" x="876" y="184" width="194" height="54" rx="11"/><text class="arch-title" x="973" y="208">play #2</text><text class="arch-sub" x="973" y="226">RTMP / HTTP-FLV</text>
+          <rect class="arch-node" x="876" y="250" width="194" height="54" rx="11"/><text class="arch-title" x="973" y="274">play #N</text><text class="arch-sub" x="973" y="292">reusePort</text>
+
+
+          <path class="arch-edge" d="M244 145 C275 145 300 150 330 155" marker-end="url(#arrow-zh)"/>
+          <path class="arch-edge" d="M244 211 C275 211 300 210 330 215" marker-end="url(#arrow-zh)"/>
+          <path class="arch-edge" d="M244 277 C275 277 300 270 330 265" marker-end="url(#arrow-zh)"/>
+
+          <path class="arch-edge" d="M760 145 C790 145 820 145 850 145" marker-end="url(#arrow-zh)"/>
+          <path class="arch-edge" d="M760 211 C790 211 820 211 850 211" marker-end="url(#arrow-zh)"/>
+          <path class="arch-edge" d="M760 277 C790 277 820 277 850 277" marker-end="url(#arrow-zh)"/>
+          <text class="arch-note" x="24" y="414">媒体帧经共享内存流转。</text>
+        </svg>
+      </div>
+
+
+      <div class="table-wrap reveal">
+        <table class="perf-table"><caption>进程职责与默认端口</caption><thead><tr><th>进程</th><th>端口</th><th>职责</th></tr></thead><tbody>
+        <tr><td>control</td><td>18090</td><td>流注册表、事件通知与统计聚合</td></tr>
+        <tr><td>ingest</td><td>1935 / 18081</td><td>RTMP 与 HTTP-FLV 推流接入</td></tr>
+        <tr><td>play</td><td>1936 / 18080</td><td>RTMP / HTTP-FLV / WS-FLV 播放</td></tr>
+        <tr><td>admin</td><td>18099</td><td>管理后台、管理 API 与录像回放</td></tr>
+        <tr><td>record</td><td>—</td><td>独立 fMP4 录像</td></tr>
+        </tbody></table>
+      </div>
+      <div class="steps reveal" style="margin-top:18px">
+        <article class="step"><span class="step-num">1</span><div class="step-body"><h3>Linux / WSL 启动</h3><div class="code"><button class="copy" type="button">复制</button><pre><code>php start.php start</code></pre></div><p class="step-note">同时支持 stop / restart / status；扩容通过 worker count + reusePort。</p></div></article>
+        <article class="step"><span class="step-num">2</span><div class="step-body"><h3>Windows 开发启动</h3><div class="code"><button class="copy" type="button">复制</button><pre><code>php start_windows.php</code></pre></div><p class="step-note">仅用于本地开发/联调，通过 proc_open 拉起多个 worker.php 进程。</p></div></article>
+      </div>
+      <div class="cards reveal" style="margin-top:18px">
+        <article class="card"><h3>依赖</h3><p>PHP 8.2+、ext-json、ext-shmop、workerman/workerman ^4.1、evenement/evenement ^3.0、apix/log ^1.2。推流与 E2E 需要 ffmpeg / ffprobe；后台为原生 JS，无 Node 构建步骤。</p></article>
+        <article class="card"><h3>配置</h3><p>在 <code>start.php</code> 中修改 <code>ServerConfig</code>，也可用 MP_INGEST_COUNT、MP_PLAY_COUNT、MP_*_PORT、MP_REGISTRY_*、MP_SHM_* 与 MP_MEMORY_LIMIT 环境变量覆盖。</p></article>
+        <article class="card"><h3>后台增强</h3><p>直播管理新增实时码率和流详情；流关闭后清理 control 缓存；播放数按路径统计；直播预览始终使用播放端口。</p></article>
+        <article class="card"><h3>运行修复</h3><p>getSettings 与 listRecordFiles 改由 admin 本地处理；进程入口补齐 Worker::runAll；admin 只提供静态后台，play 只提供 FLV。</p></article>
+      </div>
+      <div class="callout reveal"><strong>注意：</strong>后台地址是 <code>http://127.0.0.1:18099/admin/</code>，直播预览来自 <code>http://127.0.0.1:18080</code>。</div>
+    </div>
+  </section>
+
   <!-- ================= Screenshots ================= -->
   <section class="section" id="shots">
     <div class="wrap">
       <header class="section-head reveal">
         <p class="kicker">管理后台</p>
         <h2>管理后台界面</h2>
-        <p class="section-sub">原生 JS 单页应用，无构建步骤，由服务进程直接提供。</p>
+        <p class="section-sub">原生 JS 单页应用，无构建步骤，由 admin 进程提供。</p>
       </header>
 
       <div class="shots reveal">
@@ -294,7 +372,7 @@
         <figure class="shot-frame">
           <div class="shot-chrome" aria-hidden="true">
             <span class="tl tl-r"></span><span class="tl tl-y"></span><span class="tl tl-g"></span>
-            <span class="shot-url">http://127.0.0.1:18080/admin/</span>
+            <span class="shot-url">http://127.0.0.1:18099/admin/</span>
           </div>
           <img id="shotImg" src="../screenshots/dashboard.png" alt="管理后台仪表盘" width="1440" height="900" loading="lazy">
           <figcaption id="shotCap">仪表盘：推流路数、播放连接、运行时长与内存占用</figcaption>
@@ -309,58 +387,31 @@
       <header class="section-head reveal">
         <p class="kicker">性能基准</p>
         <h2>性能基准数据</h2>
-        <p class="section-sub">测试环境：AMD Ryzen 9 9900X · Windows · PHP 8.4 · 1080p30 @ 4096 kb/s · ffmpeg -c copy 推流</p>
+        <p class="section-sub">测试环境：AMD Ryzen 9 9900X · Linux / WSL · PHP 8.4 · 1080p30 @ 4096 kb/s · ffmpeg -c copy 推流</p>
       </header>
 
       <div class="perf-grid">
         <div class="perf-card reveal">
-          <span class="perf-num">1000</span>
-          <span class="perf-unit">路拉流</span>
-          <p>event 事件循环下单进程上限，100% 连接保持</p>
+          <span class="perf-num">6000</span><span class="perf-unit">路拉流</span><p>play=8，每进程 21–22% CPU，25.69 Gbps，100% 保持</p>
         </div>
         <div class="perf-card reveal">
-          <span class="perf-num">1200</span>
-          <span class="perf-unit">路推流</span>
-          <p>内存 1.4 GB，每路约 1.17 MB GOP 缓存</p>
+          <span class="perf-num">6400</span><span class="perf-unit">路推流</span><p>ingest=8，arena 共享内存，平均 CPU 60.9%，26.99 Gbps，0 错误</p>
         </div>
         <div class="perf-card reveal">
-          <span class="perf-num">500<span class="perf-slash">/</span>500</span>
-          <span class="perf-unit">推 / 拉</span>
-          <p>满负荷但未劣化的临界点，CPU 98.5%、零掉帧</p>
+          <span class="perf-num">0<span class="perf-slash">/</span>0</span><span class="perf-unit">掉帧 / 错误</span><p>最新爬坡测试：6400 路推流零掉帧、零错误</p>
         </div>
         <div class="perf-card reveal">
           <span class="perf-num">36 KB</span>
           <span class="perf-unit">每连接</span>
-          <p>拉流侧内存占用，1000 路合计约 36 MB</p>
+          <p>最新拉流数据：6000 路，100% 保持</p>
         </div>
       </div>
 
       <div class="table-wrap reveal">
         <table class="perf-table">
-          <caption>混合推拉（event 事件循环，单进程）</caption>
-          <thead>
-            <tr>
-              <th>推流</th>
-              <th>拉流</th>
-              <th>CPU</th>
-              <th>内存</th>
-              <th>保持率</th>
-              <th>掉帧</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr><td>50</td><td>500</td><td>57.4%</td><td>95 MB</td><td>100%</td><td>0</td></tr>
-            <tr><td>100</td><td>500</td><td>60.5%</td><td>158 MB</td><td>100%</td><td>0</td></tr>
-            <tr><td>200</td><td>500</td><td>68.9%</td><td>288 MB</td><td>100%</td><td>0</td></tr>
-            <tr class="is-peak"><td>500</td><td>500</td><td>98.5%</td><td>661 MB</td><td>100%</td><td>0</td></tr>
-          </tbody>
-        </table>
+          <caption>最新性能数据（WSL2，Workerman 原生多进程）</caption><thead><tr><th>方向</th><th>进程数</th><th>流数</th><th>CPU</th><th>吞吐</th><th>结果</th></tr></thead><tbody><tr><td>推流</td><td>ingest=8</td><td>6400</td><td>60.9%</td><td>26.99 Gbps</td><td>0 掉帧 / 0 错误</td></tr><tr><td>拉流</td><td>play=8</td><td>6000</td><td>21–22% / 进程</td><td>25.69 Gbps</td><td>100% 保持</td></tr></tbody></table>
       </div>
 
-      <p class="callout reveal">
-        <strong>Windows 上务必安装 event 扩展。</strong>
-        <span>默认 select 事件循环在约 253 连接后不是拒绝连接，而是整个进程停摆——连 HTTP API 都不响应。</span>
-      </p>
     </div>
   </section>
 
@@ -393,7 +444,7 @@
               <button class="copy" type="button">复制</button>
               <pre><code>php start.php start</code></pre>
             </div>
-            <p class="step-note">RTMP 监听 1935，HTTP / WebSocket 监听 18080。</p>
+            <p class="step-note">RTMP 推流监听 1935，播放在 18080，管理后台在 18099。</p>
           </div>
         </article>
 
@@ -417,7 +468,7 @@
               <li><span>HTTP-FLV</span><code>http://127.0.0.1:18080/live/stream.flv</code></li>
               <li><span>WS-FLV</span><code>ws://127.0.0.1:18080/live/stream.flv</code></li>
               <li><span>RTMP</span><code>rtmp://127.0.0.1/live/stream</code></li>
-              <li><span>管理后台</span><code>http://127.0.0.1:18080/admin/</code></li>
+              <li><span>管理后台</span><code>http://127.0.0.1:18099/admin/</code></li>
             </ul>
           </div>
         </article>
@@ -435,9 +486,8 @@
         <a class="link-arrow" href="https://github.com/wy3/media-server/blob/main/README_ZH.md#已知限制" target="_blank" rel="noopener">查看完整限制列表</a>
       </div>
       <ul class="limit-list reveal">
-        <li>单进程模型，不支持多进程部署</li>
+        <li>多 worker 部署需要 ext-shmop</li>
         <li>仅支持 H.264 / H.265 + AAC 编码流</li>
-        <li>Windows 必须安装 event 扩展，否则 253 连接后停摆</li>
         <li>浏览器播放 H.265 依赖系统 HEVC 解码能力</li>
         <li>生产环境请修改默认账号密码并置于反向代理访问控制之后</li>
       </ul>

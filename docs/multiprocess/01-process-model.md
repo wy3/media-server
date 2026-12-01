@@ -5,7 +5,7 @@
 | 约束 | 决策 |
 |---|---|
 | **RTMP 端口** | 单一 1935，Linux 用 `SO_REUSEPORT` 多进程共享 |
-| **Windows** | 单进程（无 `pcntl`，且复用端口不生效） |
+| **Windows** | 开发/测试模式，使用 `php start_windows.php` 启动独立 worker.php 进程 |
 | **推流/播放** | **分成两个独立的进程池** |
 | **录像** | 不丢帧，独立进程 |
 | **跨机器扩展** | 暂不考虑 |
@@ -306,11 +306,12 @@ extension=event
 **代价**：需要多装 `php_event.dll` + `pthreadVC2.dll` 两个文件，
 并额外启用 `sockets` 扩展。如果部署环境可选，**优先 Linux**——epoll 本来就没这问题。
 
-## 6. Windows 单进程降级
+## 6. Windows 开发入口
 
-Windows 无 `pcntl`，且实测多 Worker 在单入口文件下只跑第一个。
+Windows 本地开发/测试使用 `php start_windows.php`。
 
-因此 Windows 所有职责合并为一个进程，行为等同现状。
+该入口通过 `proc_open` 分别拉起 control / admin / ingest / play / record 的 `worker.php` 进程，
+使用独立进程而不是 Workerman 原生多 worker。它只用于开发联调，不作为生产部署方式。
 
 ### 6.1 避免代码分叉：FrameBus 抽象
 
