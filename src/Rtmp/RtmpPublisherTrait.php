@@ -95,14 +95,17 @@ trait RtmpPublisherTrait
             "startTimestamp"=>$this->startTimestamp,
             "currentTimestamp"=>timestamp(),
             "publishStreamPath"=>$this->publishStreamPath,
+            "hasAudio"=>$this->hasAudio(),
+            "hasVideo"=>$this->hasVideo(),
             "videoWidth"=>$this->videoWidth,
             "videoHeight"=>$this->videoHeight,
-            "videoFps"=> $this->videoFps,
+            "videoFps"=> (int)$this->videoFps,
             "videoCodecName"=>$this->videoCodecName,
             "videoProfileName"=>$this->videoProfileName,
             "videoLevel"=>$this->videoLevel,
             "audioSamplerate"=>$this->audioSamplerate,
             "audioChannels"=>$this->audioChannels,
+            "audioProfileName"=>$this->audioProfileName,
             "audioCodecName"=>$this->audioCodecName,
         ];
     }

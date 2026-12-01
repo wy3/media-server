@@ -107,6 +107,13 @@ class StreamRegistryControl
     /** @var array<string, array{role:string, pid:int, ts:float, data:array}> 各进程统计 */
     private static array $stats = [];
 
+    /**
+     * 按路径聚合的直播流详情（来自 ingest 的 stats.report）。
+     *
+     * @var array<string, array<string, mixed>>
+     */
+    private static array $streamInfo = [];
+
     /** @var array<int, TcpConnection> 全部已握手连接 */
     private static array $conns = [];
 
@@ -221,6 +228,7 @@ class StreamRegistryControl
                 }
                 self::$streams[$path] = ['pid' => $pid, 'ts' => microtime(true), 'shm' => $shm];
                 self::$conns[$connId]['pid'] = $pid;
+                self::$conns[$connId]['paths'][$path] = $path;
                 self::$dirty = true;
                 self::ensureFlushTimer();
                 $conn->send(json_encode(['mid' => $mid, 'ok' => true, 'shm' => $shm]) . "\n");
@@ -229,7 +237,9 @@ class StreamRegistryControl
                 break;
 
             case 'publish.end':
-                self::removeStream((string)($msg['path'] ?? ''));
+                $path = (string)($msg['path'] ?? '');
+                self::removeStream($path);
+                unset(self::$conns[$connId]['paths'][$path]);
                 break;   // fire-and-forget，无回复
 
             case 'heartbeat':
@@ -245,6 +255,11 @@ class StreamRegistryControl
             case 'stats.report':
                 $role = (string)($msg['role'] ?? '?');
                 $pid = (int)($msg['pid'] ?? 0);
+                foreach ((array)($msg['data']['streams'] ?? $msg['streams'] ?? []) as $info) {
+                    if (is_array($info) && isset($info['publishStreamPath'])) {
+                        self::$streamInfo[(string)$info['publishStreamPath']] = $info;
+                    }
+                }
                 self::$stats[$role . ':' . $pid] = [
                     'role' => $role, 'pid' => $pid, 'ts' => microtime(true),
                     'data' => is_array($msg['data'] ?? null) ? $msg['data'] : [],
@@ -273,7 +288,14 @@ class StreamRegistryControl
             // ── admin ──
             case 'admin.list':
                 logger()->info('[registry] admin.list streams={n}', ['n' => count(self::$streams)]);
-                $conn->send(json_encode(['mid' => $mid, 'ok' => true, 'paths' => array_keys(self::$streams)]) . "\n");
+                $paths = array_keys(self::$streams);
+                $infos = [];
+                foreach ($paths as $path) {
+                    $info = self::$streamInfo[$path] ?? ['publishStreamPath' => $path];
+                    $info['publishStreamPath'] = $path;
+                    $infos[] = $info;
+                }
+                $conn->send(json_encode(['mid' => $mid, 'ok' => true, 'paths' => $paths, 'streams' => $infos]) . "\n");
                 break;
 
             case 'admin.stats':
@@ -334,6 +356,7 @@ class StreamRegistryControl
      */
     protected static function removeStream(string $path): void
     {
+        unset(self::$streamInfo[$path]);
         if (!isset(self::$streams[$path])) return;
         $shm = self::$streams[$path]['shm'];
         unset(self::$streams[$path]);

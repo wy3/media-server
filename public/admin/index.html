@@ -90,6 +90,7 @@
           <thead><tr>
             <th data-i18n="table.path">路径</th>
             <th data-i18n="table.resolution">分辨率</th>
+            <th data-i18n="table.bitrate">码率</th>
             <th data-i18n="table.players">播放数</th>
           </tr></thead>
           <tbody id="dashLiveBody"></tbody>
@@ -111,6 +112,7 @@
               <th data-i18n="table.resolution">分辨率</th>
               <th data-i18n="table.fps">帧率</th>
               <th data-i18n="table.codec">编码</th>
+              <th data-i18n="table.bitrate">码率</th>
               <th data-i18n="table.players">播放数</th>
               <th data-i18n="table.actions">操作</th>
             </tr>
@@ -168,6 +170,20 @@
   </div>
 </div>
 
+<!-- 流详情弹窗 -->
+<div id="detailModal" class="modal hidden">
+  <div class="modal-box">
+    <div class="modal-head"><h3 id="detailModalTitle"></h3><button class="close" data-close="detailModal">×</button></div>
+    <div class="modal-body">
+      <h4 data-i18n="detail.basic">基本信息</h4>
+      <dl class="kv" id="detailBasic"></dl>
+      <h4 data-i18n="detail.video">视频</h4>
+      <dl class="kv" id="detailVideo"></dl>
+      <h4 data-i18n="detail.audio">音频</h4>
+      <dl class="kv" id="detailAudio"></dl>
+    </div>
+  </div>
+</div>
 <!-- 回放弹窗 -->
 <div id="playModal" class="modal hidden">
   <div class="modal-box">

@@ -26,6 +26,9 @@
   var currentLivePath = '';   // 当前预览的推流路径
   var currentLiveCodec = '';  // 当前预览流的视频编码名（用于 H.265 能力预检）
   var currentRecordPath = ''; // 当前回放的推流路径
+  var currentDetailPath = '';  // 当前查看详情的推流路径
+  var currentDetailStream = null; // 当前详情弹窗展示的流信息
+  var playHttpPort = 0;       // 播放服务 HTTP 端口，来自 getSettings
   var pollTimer = null;
   var loggedIn = false;
   var connOk = true;
@@ -94,6 +97,9 @@
     }
     if (currentRecordPath) {
       $('playModalTitle').textContent = t('record.playbackTitle', { path: currentRecordPath });
+    }
+    if (currentDetailStream) {
+      renderDetail(currentDetailStream);
     }
     renderMsg('live');
     renderMsg('play');
@@ -179,7 +185,9 @@
     $('loginView').classList.add('hidden');
     $('appView').classList.remove('hidden');
     api('getSettings').then(function (s) {
-      currentUser = (s && s.admin ? s.admin.username : 'admin');
+      s = s || {};
+      currentUser = (s.admin ? s.admin.username : 'admin');
+      playHttpPort = Number((s.server && s.server.playHttpPort) || 0);
       $('sideUser').textContent = t('sidebar.user', { name: currentUser });
     }).catch(function () {});
     switchPanel('dashboard');
@@ -304,7 +312,7 @@
       $('dashLiveCount').textContent = t('count.streams', { count: list.length });
       var tbody = $('dashLiveBody');
       if (!list.length) {
-        tbody.innerHTML = emptyRow(3, t('dashboard.empty'));
+        tbody.innerHTML = emptyRow(4, t('dashboard.empty'));
         return;
       }
       tbody.innerHTML = list.map(function (st) {
@@ -312,6 +320,7 @@
         return '<tr>' +
           '<td>' + esc(p) + '</td>' +
           '<td>' + (st.videoWidth ? st.videoWidth + '×' + st.videoHeight : '-') + '</td>' +
+          '<td>' + fmtBitrate(st.bytesReadRate) + '</td>' +
           '<td>' + (map[p] || 0) + '</td>' +
           '</tr>';
       }).join('');
@@ -334,7 +343,7 @@
       $('liveCount').textContent = t('count.streams', { count: list.length });
       var tbody = $('liveBody');
       if (!list.length) {
-        tbody.innerHTML = emptyRow(6, t('live.empty'));
+        tbody.innerHTML = emptyRow(7, t('live.empty'));
         return;
       }
       tbody.innerHTML = list.map(function (st) {
@@ -345,14 +354,16 @@
           '<td>' + (st.videoWidth ? st.videoWidth + '×' + st.videoHeight : '-') + '</td>' +
           '<td>' + (st.videoFps || '-') + '</td>' +
           '<td>' + esc(codec) + '</td>' +
+          '<td>' + fmtBitrate(st.bytesReadRate) + '</td>' +
           '<td>' + (map[p] || 0) + '</td>' +
-          '<td><button class="btn sm" data-live="' + esc(p) + '" data-codec="' + esc(st.videoCodecName || '') + '">' + esc(t('action.preview')) + '</button></td>' +
+          '<td><button class="btn sm" data-live="' + esc(p) + '" data-codec="' + esc(st.videoCodecName || '') + '">' + esc(t('action.preview')) + '</button> ' +
+          '<button class="btn sm" data-detail="' + esc(p) + '">' + esc(t('table.details')) + '</button></td>' +
           '</tr>';
       }).join('');
     }).catch(function (e) {
       setConn(false);
       if (e && e.authExpired) { return; }
-      $('liveBody').innerHTML = emptyRow(6, t('error.loadFailed'));
+      $('liveBody').innerHTML = emptyRow(7, t('error.loadFailed'));
     });
   }
 
@@ -388,6 +399,24 @@
   }
 
   /**
+   * 生成直播预览地址。
+   *
+   * 管理后台与播放服务分属不同端口，预览必须显式指向播放端口。
+   *
+   * @param {string} path 推流路径
+   * @returns {string} mpegts.js 可直接加载的 FLV URL
+   */
+  function livePreviewUrl(path) {
+    var p = String(path || '');
+    if (p.indexOf('/') !== 0) { p = '/' + p; }
+    var port = Number(playHttpPort) || 0;
+    if (port && port !== (Number(location.port) || 80)) {
+      return location.protocol + '//' + location.hostname + ':' + port + p + '.flv';
+    }
+    return p + '.flv';
+  }
+
+  /**
    * 打开直播预览。H.265 流会先做浏览器解码能力预检，避免静默黑屏。
    *
    * @param {string} path 推流路径
@@ -409,7 +438,7 @@
     try {
       livePlayer = mpegts.createPlayer({
         type: 'flv',
-        url: path + '.flv',
+        url: livePreviewUrl(path),
         isLive: true,
         cors: true
       });
@@ -427,6 +456,69 @@
     }
   }
 
+  document.addEventListener('click', function (e) {
+    var btn = e.target.closest('[data-detail]');
+    if (btn) {
+      openDetail(btn.getAttribute('data-detail'));
+    }
+  });
+
+  /**
+   * 打开流详情弹窗。
+   *
+   * 详情由 ingest 每 5 秒上报到 control，后台按路径从直播列表中匹配。
+   *
+   * @param {string} path 推流路径
+   * @returns {void}
+   */
+  function openDetail(path) {
+    currentDetailPath = path;
+    currentDetailStream = null;
+    $('detailModalTitle').textContent = t('detail.title', { path: path });
+    $('detailBasic').innerHTML = '';
+    $('detailVideo').innerHTML = '';
+    $('detailAudio').innerHTML = '';
+    showModal('detailModal');
+    api('listPushStream').then(function (list) {
+      var found = (list || []).find(function (st) {
+        return (st.publishStreamPath || '') === path;
+      });
+      if (!found) { return; }
+      currentDetailStream = found;
+      renderDetail(found);
+    }).catch(function () {});
+  }
+
+  /**
+   * 渲染当前流详情。
+   *
+   * @param {Object<string, *>} st 接口返回的流信息
+   * @returns {void}
+   */
+  function renderDetail(st) {
+    var path = st.publishStreamPath || currentDetailPath || '-';
+    $('detailModalTitle').textContent = t('detail.title', { path: path });
+    var uptime = st.startTimestamp && st.currentTimestamp
+      ? Math.max(0, Math.floor((Number(st.currentTimestamp) - Number(st.startTimestamp)) / 1000))
+      : 0;
+    $('detailBasic').innerHTML =
+      '<dt>' + esc(t('detail.path')) + '</dt><dd>' + esc(path) + '</dd>' +
+      '<dt>' + esc(t('detail.status')) + '</dt><dd>' + esc(t('conn.connected')) + '</dd>' +
+      '<dt>' + esc(t('detail.duration')) + '</dt><dd>' + esc(fmtDuration(uptime)) + '</dd>' +
+      '<dt>' + esc(t('detail.bytes')) + '</dt><dd>' + esc(fmtBytes(st.bytesRead)) + '</dd>' +
+      '<dt>' + esc(t('detail.bitrate')) + '</dt><dd>' + esc(fmtBitrate(st.bytesReadRate)) + '</dd>';
+    $('detailVideo').innerHTML =
+      '<dt>' + esc(t('detail.codec')) + '</dt><dd>' + esc(st.videoCodecName || '-') + '</dd>' +
+      '<dt>' + esc(t('detail.resolution')) + '</dt><dd>' + (st.videoWidth ? esc(st.videoWidth + '×' + st.videoHeight) : '-') + '</dd>' +
+      '<dt>' + esc(t('detail.fps')) + '</dt><dd>' + esc(st.videoFps || '-') + '</dd>' +
+      '<dt>' + esc(t('detail.profile')) + '</dt><dd>' + esc(st.videoProfileName || '-') + '</dd>' +
+      '<dt>' + esc(t('detail.level')) + '</dt><dd>' + esc(st.videoLevel || '-') + '</dd>';
+    $('detailAudio').innerHTML =
+      '<dt>' + esc(t('detail.codec')) + '</dt><dd>' + esc(st.audioCodecName || '-') + '</dd>' +
+      '<dt>' + esc(t('detail.profile')) + '</dt><dd>' + esc(st.audioProfileName || '-') + '</dd>' +
+      '<dt>' + esc(t('detail.samplerate')) + '</dt><dd>' + esc(st.audioSamplerate || '-') + ' Hz</dd>' +
+      '<dt>' + esc(t('detail.channels')) + '</dt><dd>' + esc(st.audioChannels || '-') + '</dd>';
+  }
   /* ---------------- 录像管理 ---------------- */
 
   $('refreshRecord').addEventListener('click', refreshRecord);
@@ -503,6 +595,7 @@
     api('getSettings').then(function (s) {
       setConn(true);
       s = s || {};
+      playHttpPort = Number((s.server && s.server.playHttpPort) || playHttpPort);
       var rec = s.recorder || {};
       $('settingsRecorder').innerHTML =
         '<dt>' + esc(t('settings.recorderEnabled')) + '</dt><dd>' + esc(rec.enabled ? t('settings.on') : t('settings.off')) + '</dd>' +
@@ -533,6 +626,7 @@
       if (livePlayer) { livePlayer.destroy(); livePlayer = null; }
     }
     if (id === 'playModal') { $('playVideo').pause(); $('playVideo').removeAttribute('src'); }
+    if (id === 'detailModal') { currentDetailPath = ''; currentDetailStream = null; }
     document.getElementById(id).classList.add('hidden');
   }
 
@@ -568,6 +662,22 @@
     sec = Math.max(0, Math.floor(sec || 0));
     var h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
     return (h > 0 ? h + ':' + pad(m) : pad(m)) + ':' + pad(s);
+  }
+
+  /**
+   * 格式化码率。
+   *
+   * 接口中的 bytesReadRate 单位固定为 bit/s。
+   *
+   * @param {number} bps 每秒比特数
+   * @returns {string} 展示文本
+   */
+  function fmtBitrate(bps) {
+    bps = Number(bps) || 0;
+    if (bps <= 0) { return '-'; }
+    if (bps >= 1000000) { return (bps / 1000000).toFixed(2) + ' Mbps'; }
+    if (bps >= 1000) { return (bps / 1000).toFixed(1) + ' Kbps'; }
+    return Math.round(bps) + ' bps';
   }
 
   function fmtBytes(n) {

@@ -37,7 +37,6 @@ final class IngestProcess
             \MediaServer\Recorder\RecorderManager::$enabled = false;
 
             \MediaServer\Admin\AdminAuth::$startTime = timestamp();
-            \MediaServer\Http\HttpWMServer::$publicPath = __DIR__ . '/../public';
             $httpServer = new \MediaServer\Http\IngestHttpServer($httpPort, $httpHost);
             $httpServer->reusePort = true;
             $httpServer->listen();
@@ -56,6 +55,7 @@ final class IngestProcess
                     'data' => [
                         'publishCount' => $stats['publishCount'],
                         'memory' => $stats['memory'],
+                        'streams' => MediaServer::listPushStream(),
                     ],
                 ]);
                 $client->send('heartbeat', ['pid' => getmypid(), 'paths' => $paths]);

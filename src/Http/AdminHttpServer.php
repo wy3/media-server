@@ -74,8 +74,8 @@ class AdminHttpServer extends HttpWMServer
             $request->connection->send(new Response(401, ['Content-Type' => 'application/json'], json_encode(['code' => 401, 'msg' => 'Unauthorized'])));
             return;
         }
-        // 注册表/统计类异步代理到 control；login/logout 本地处理
-        if (!in_array($name, ['login', 'logout'], true)) {
+        // 注册表/统计类异步代理到 control；登录/设置/录像列表本地处理
+        if (!self::isLocalApi($name)) {
             MediaServer::adminApiProxyAsync($name, $args, function ($data) use ($request) {
                 if ($data === false) {
                     $request->connection->send(new Response(404, [], '404 Not Found'));
@@ -116,8 +116,8 @@ class AdminHttpServer extends HttpWMServer
             return ;
         }
         fwrite(STDERR, '[admin-http] handleApiPost name=' . $name . "\n");
-        // 注册表/统计类异步代理到 control；login/logout 本地处理
-        if (!in_array($name, ['login', 'logout'], true)) {
+        // 注册表/统计类异步代理到 control；登录/设置/录像列表本地处理
+        if (!self::isLocalApi($name)) {
             fwrite(STDERR, "[admin-http] branch: proxy to control\n");
             MediaServer::adminApiProxyAsync($name, $args, function ($data) use ($request) {
                 if ($data === false) {
@@ -137,6 +137,20 @@ class AdminHttpServer extends HttpWMServer
             $request->connection->send(new Response(200, ['Content-Type' => 'application/json'], json_encode($data)));
         }
         return ;
+    }
+
+    /**
+     * 判断 API 是否由 admin 进程本地处理。
+     *
+     * getSettings / listRecordFiles 依赖 admin 进程本地配置与录像索引，
+     * control 没有这些数据；其余流/统计类 API 才代理到 control。
+     *
+     * @param string $name API 名称
+     * @return bool
+     */
+    protected static function isLocalApi(string $name): bool
+    {
+        return in_array($name, ['login', 'logout', 'getSettings', 'listRecordFiles'], true);
     }
 
     /**

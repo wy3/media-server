@@ -217,6 +217,9 @@ class MediaServer
     static public function getSettings(): array
     {
         return [
+            'server' => [
+                'playHttpPort' => ServerConfig::$playHttpPort,
+            ],
             'recorder' => [
                 'enabled' => RecorderManager::$enabled,
                 'recordPath' => RecorderManager::$recordPath,
@@ -305,10 +308,11 @@ class MediaServer
             self::$fpsProbeTick = ((self::$fpsProbeTick ?? 0) + 1) % 2;
             $fpsTick = self::$fpsProbeTick === 0;
             foreach (self::$publishStream as $pub) {
-                if (!$pub instanceof RtmpStream) {
-                    continue;
+                if ($pub instanceof RtmpStream) {
+                    $pub->updateDataStats();
+                } elseif ($pub instanceof \MediaServer\Flv\FlvPublisherStream) {
+                    $pub->updateDataStats();
                 }
-                $pub->updateDataStats();
                 // fps 探测：连接入池后隔一个统计周期结算（约首帧后 5~10s），与旧一次性 Timer 口径一致
                 if ($fpsTick && $pub->videoFpsCountPending) {
                     $pub->videoFps = (int)ceil($pub->videoCount / 5);

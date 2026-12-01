@@ -18,6 +18,7 @@ final class AdminProcess
         $http->name = 'admin';
         $http->onWorkerStart = function ($w) use ($recordPath, $registryAddr) {
             \MediaServer\Recorder\RecorderManager::$enabled = false;
+            \MediaServer\Http\HttpWMServer::$publicPath = dirname(__DIR__, 2) . '/public';
             \MediaServer\Recorder\RecorderManager::$recordPath = $recordPath;
             \MediaServer\MediaServer::enableAdminProxy($registryAddr);
             \MediaServer\Admin\AdminAuth::$startTime = timestamp();

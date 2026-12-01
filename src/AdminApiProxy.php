@@ -52,6 +52,40 @@ final class AdminApiProxy
     }
 
     /**
+     * 从 registry socket 读取一行协议消息，可跳过 notify 推送。
+     *
+     * admin 角色不注册 notifyHandlers，但 control 仍可能在握手阶段推送
+     * notify.hello；只按 mid 过滤回复，避免把通知误当响应。
+     *
+     * @param resource $sock socket
+     * @param int|null $mid  期望的 mid，null 表示只等 hello 回复
+     * @return string|null 读取到的行，超时/断线返回 null
+     */
+    private static function readLine($sock, ?int $mid = null): ?string
+    {
+        $deadline = microtime(true) + 3.0;
+        while (microtime(true) < $deadline) {
+            $line = fgets($sock);
+            if ($line === false || $line === '') {
+                return null;
+            }
+            $msg = json_decode(trim($line), true);
+            if (!is_array($msg)) {
+                continue;
+            }
+            if (isset($msg['op'])) {
+                continue;
+            }
+            if ($mid === null && (int)($msg['mid'] ?? -1) === 0) {
+                return $line;
+            }
+            if ($mid !== null && (int)($msg['mid'] ?? -1) === $mid) {
+                return $line;
+            }
+        }
+        return null;
+    }
+    /**
      * 同步查询 control。
      *
      * @return mixed false = 未知 API / control 不可用
@@ -69,40 +103,63 @@ final class AdminApiProxy
         $sock = @fsockopen(self::$host, self::$port, $errno, $errstr, 2);
         if ($sock === false) {
             // control 不可用：空数据（admin 只读，不影响业务）
-            return $name === 'listPushStream' ? [] : [
+            if ($name === 'listPushStream' || $name === 'getPlayStreamCount') {
+                return [];
+            }
+            return [
                 'publishCount' => 0, 'playCount' => 0, 'uptime' => 0,
                 'memory' => 0, 'memoryPeak' => 0, 'time' => time(),
             ];
         }
         stream_set_timeout($sock, 3);
         fwrite($sock, json_encode(['mid' => 0, 'op' => 'hello', 'role' => 'admin']) . "\n");
-        fgets($sock);   // hello ok
+        self::readLine($sock);   // hello ok（registry 可能先推送 notify.hello，直到读到 mid=0 回复）
         fwrite($sock, json_encode(['mid' => 1, 'op' => $op]) . "\n");
-        $line = fgets($sock);
+        $line = self::readLine($sock, 1);
         fclose($sock);
-        $reply = $line !== false ? json_decode(trim($line), true) : null;
+        $reply = $line !== null ? json_decode(trim($line), true) : null;
         if (!is_array($reply) || !($reply['ok'] ?? false)) {
-            return $name === 'listPushStream' ? [] : [
+            if ($name === 'listPushStream' || $name === 'getPlayStreamCount') {
+                return [];
+            }
+            return [
                 'publishCount' => 0, 'playCount' => 0, 'uptime' => 0,
                 'memory' => 0, 'memoryPeak' => 0, 'time' => time(),
             ];
         }
         if ($name === 'listPushStream') {
+            if (!empty($reply['streams'])) {
+                return $reply['streams'];
+            }
             return array_map(
                 fn($p) => ['publishStreamPath' => $p],
-                $reply['paths']
+                (array)($reply['paths'] ?? [])
             );
         }
         // 聚合各进程上报的统计
         $total = ['publishCount' => 0, 'playCount' => 0, 'memory' => 0, 'time' => time()];
-        foreach ($reply['stats'] as $entry) {
-            $d = $entry['data'] ?? [];
+        $playCounts = [];
+        foreach ((array)($reply['stats'] ?? []) as $entry) {
+            $d = is_array($entry['data'] ?? null) ? $entry['data'] : [];
             if (($entry['role'] ?? '') === 'ingest') $total['publishCount'] += (int)($d['publishCount'] ?? 0);
-            if (($entry['role'] ?? '') === 'play') $total['playCount'] += (int)($d['playCount'] ?? 0);
+            if (($entry['role'] ?? '') === 'play') {
+                $total['playCount'] += (int)($d['playCount'] ?? 0);
+                foreach ((array)($d['streams'] ?? []) as $item) {
+                    $p2 = (string)($item['path'] ?? '');
+                    if ($p2 !== '') {
+                        $playCounts[$p2] = ($playCounts[$p2] ?? 0) + (int)($item['count'] ?? 0);
+                    }
+                }
+            }
             $total['memory'] += (int)($d['memory'] ?? 0);
         }
-        return $name === 'getPlayStreamCount'
-            ? ['count' => $total['playCount']]
-            : $total + ['memoryPeak' => 0, 'uptime' => 0];
+        if ($name === 'getPlayStreamCount') {
+            $result = [];
+            foreach ($playCounts as $path => $count) {
+                $result[] = ['path' => $path, 'count' => $count];
+            }
+            return $result;
+        }
+        return $total + ['memoryPeak' => 0, 'uptime' => 0];
     }
 }

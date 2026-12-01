@@ -19,6 +19,8 @@ use MediaServer\Process\PlayProcess;
 use MediaServer\Process\RecordProcess;
 use MediaServer\ServerConfig;
 
+ServerConfig::loadFromEnv();
+
 if (extension_loaded('event')) {
     \Workerman\Worker::$eventLoopClass = '\Workerman\Events\Event';
 }
@@ -74,3 +76,5 @@ switch ($process) {
         fwrite(STDERR, "Unknown process: $process (use ingest|play|record|control|admin)\n");
         exit(1);
 }
+
+\Workerman\Worker::runAll();

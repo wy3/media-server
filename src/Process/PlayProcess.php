@@ -53,7 +53,6 @@ final class PlayProcess
             \MediaServer\Admin\AdminAuth::$startTime = timestamp();
 
             // HTTP-FLV / WS-FLV 播放入口（与 RTMP 同一个进程）
-            \MediaServer\Http\HttpWMServer::$publicPath = __DIR__ . '/../public';
             $httpServer = new \MediaServer\Http\PlayHttpServer($httpPort, $httpHost);
             $httpServer->reusePort = true;
             $httpServer->listen();

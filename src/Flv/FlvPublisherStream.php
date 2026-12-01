@@ -92,6 +92,15 @@ class FlvPublisherStream extends EventEmitter implements PublishStreamInterface
 
 
     public int $startTimestamp = 0;
+    public int $bytesRead = 0;
+    public float $bytesReadRate = 0;
+
+    /**
+     * 统计窗口基线：窗口起始时的累计字节数与时间戳。
+     * bytesReadRate = 窗口内字节增量 × 8 ÷ 窗口时长（bps）。
+     */
+    private int $statsWindowBytes = 0;
+    private float $statsWindowTime = 0.0;
 
 
     /**
@@ -145,6 +154,27 @@ class FlvPublisherStream extends EventEmitter implements PublishStreamInterface
 
 
     /**
+     * 结算 5s 统计窗口，口径与 RTMP 推流一致。
+     *
+     * @return void
+     */
+    public function updateDataStats(): void
+    {
+        $now = microtime(true);
+        if ($this->statsWindowTime <= 0) {
+            $this->statsWindowBytes = $this->bytesRead;
+            $this->statsWindowTime = $now;
+            return;
+        }
+        $elapsed = $now - $this->statsWindowTime;
+        if ($elapsed > 0) {
+            $this->bytesReadRate = ($this->bytesRead - $this->statsWindowBytes) * 8 / $elapsed;
+        }
+        $this->statsWindowBytes = $this->bytesRead;
+        $this->statsWindowTime = $now;
+    }
+
+    /**
      * @param string $data
      * @throws Exception
      * @internal
@@ -153,6 +183,7 @@ class FlvPublisherStream extends EventEmitter implements PublishStreamInterface
     {
         //若干秒后没有收到数据断开
         $this->buffer->push($data);
+        $this->bytesRead += strlen($data);
         switch ($this->steamStatus) {
             case self::FLV_STATE_FLV_HEADER:
                 if ($this->buffer->has(9)) {
@@ -468,16 +499,22 @@ class FlvPublisherStream extends EventEmitter implements PublishStreamInterface
     {
         return [
             "id"=>$this->id,
+            "bytesRead"=>$this->bytesRead,
+            "bytesReadRate"=>$this->bytesReadRate,
             "startTimestamp"=>$this->startTimestamp,
+            "currentTimestamp"=>timestamp(),
             "publishStreamPath" => $this->publishPath,
+            "hasAudio"=>$this->hasAudio,
+            "hasVideo"=>$this->hasVideo,
             "videoWidth" => $this->videoWidth,
             "videoHeight" => $this->videoHeight,
-            "videoFps" => $this->videoFps,
+            "videoFps" => (int)$this->videoFps,
             "videoCodecName" => $this->videoCodecName,
             "videoProfileName" => $this->videoProfileName,
             "videoLevel" => $this->videoLevel,
             "audioSamplerate" => $this->audioSamplerate,
             "audioChannels" => $this->audioChannels,
+            "audioProfileName"=>$this->audioProfileName,
             "audioCodecName" => $this->audioCodecName,
         ];
     }
