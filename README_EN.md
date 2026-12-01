@@ -1,6 +1,6 @@
 # PHP Media Server
 
-[简体中文](README.md) | English
+[简体中文](README_ZH.md) | English
 
 > A pure-PHP streaming media server built on [Workerman](https://www.workerman.net): RTMP ingest, HTTP-FLV / WS-FLV playback, fMP4 recording with time-range playback, and a built-in admin console.
 
@@ -28,14 +28,14 @@
 
 - PHP >= 8.2 (verified on PHP 8.4), extension: `json`
 - Composer
-- Optional: `event` / `ev` extension (better event loop performance on Linux)
+- Required for multi-process: `shmop` extension; Linux uses epoll
 - `ffmpeg` / `ffprobe` for running tests
 
 ## Quick Start
 
 ```bash
 composer install
-php start.php start        # RTMP on 1935, HTTP on 18080
+php start.php start        # RTMP ingest 1935, playback 18080, admin 18099
 ```
 
 ### Publish
@@ -56,7 +56,7 @@ For web playback use [Aliplayer](http://player.alicdn.com/aliplayer/setting/sett
 
 ### Admin console
 
-Open `http://127.0.0.1:18080/admin/` in a browser. The default account is configured in `start.php` (see below).
+Open `http://127.0.0.1:18099/admin/` in a browser. The default account is configured in `start.php` (see below).
 
 ## Configuration
 
@@ -126,8 +126,8 @@ tests/            Playback pipeline E2E tests
 
 ## Known Limitations
 
-- H.264 + AAC streams only
-- Single-process model, no multi-process support
+- H.264 / H.265 (HEVC) + AAC streams only
+- Multi-process deployment requires `ext-shmop`; Windows is a development entry point only
 - Playback sample-table memory/CPU grows linearly with the requested time range; prefer bounded ranges for long recordings
 - Composition timestamp (CTS) sign handling for B-frame sources is incomplete; disable B-frames on the encoder side (e.g. `-bf 0`)
 
