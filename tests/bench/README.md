@@ -14,7 +14,7 @@
 
 | 脚本 | 内容 | 主要指标 |
 |---|---|---|
-| **ramp_push_linux.sh** | **推流爬坡**（Linux ffmpeg `-f tee -use_fifo 1`，400 路/进程） | 推流容量、稳态 CPU |
+| **ramp_push_linux.sh** | **推流爬坡**（Linux ffmpeg `-f tee -use_fifo 1`，建议 150 路/进程；旧 400 路口径会让客户端调度拖低单路码率） | 推流容量、稳态 CPU |
 | **hold_pull.sh** | **拉流固定并发**（srs-bench `sb_rtmp_load`） | 保持率、稳态 CPU |
 | **lib/proc_stats.sh** | 按角色读取 worker 的 CPU/RSS | — |
 | **lib/start_push_server.sh** | 启动纯推流服务端（playCount=0） | — |
@@ -25,14 +25,14 @@
 ```bash
 cd /mnt/f/work-data/media-server
 
-# 1. 推流：ingest=8，每个 ffmpeg 400 路，爬坡到饱和
-MP_CPU_AFFINITY=1 bash tests/bench/ramp_push_linux.sh 8 400 8000 400
+# 1. 推流：ingest=8，每个 ffmpeg 150 路，爬坡到 6400
+MP_CPU_AFFINITY=1 bash tests/bench/ramp_push_linux.sh 8 150 6400 400
 
 # 2. 拉流：play=8，固定 6000 路，2 个客户端进程
 bash tests/bench/hold_pull.sh 8 6000 60 2
 
 # 3. 不绑核对照（去掉 MP_CPU_AFFINITY）
-bash tests/bench/ramp_push_linux.sh 8 800 12000 800
+bash tests/bench/ramp_push_linux.sh 8 150 6400 400
 ```
 
 ## 压测架构

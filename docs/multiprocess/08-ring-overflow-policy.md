@@ -1,6 +1,6 @@
 # 08. 共享内存环满策略（实现说明）
 
-> 状态：待实现  
+> 状态：已实现
 > 关联：[02-shared-memory.md](./02-shared-memory.md)、[07-play-scheduling-design.md](./07-play-scheduling-design.md)
 
 ## 0. 设计说明
@@ -56,6 +56,7 @@ $dataWrite = $isKey ? 0 : 当前 dataWrite;
   - 不推进 `dataWrite`
   - 不推进 `writeSeq`
   - 不更新 `lastKeySeq`
+  - 序列头专用槽不受影响（返回 0 仅表示未占用环形 seq）
 
 返回值：
 

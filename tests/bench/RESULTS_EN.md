@@ -15,6 +15,24 @@ native multi-process).
 > rtmpstress and sb_rtmp_publish has been removed (conclusions remain in
 > "Deprecated benchmark tools").
 
+## 2026-12-03 07/08 implementation regression (calibrated client)
+
+The earlier push command using **400 streams per ffmpeg** produced low per-stream
+bitrate in admin (p50 about 3.2 Mbps) while the server was not CPU saturated.
+After reducing the tee fanout, per-stream bitrate recovered, so the push baseline
+client setting is now calibrated to **150 streams per ffmpeg**.
+
+```bash
+cd /mnt/f/work-data/media-server
+MP_CPU_AFFINITY=1 bash tests/bench/ramp_push_linux.sh 8 150 6400 400
+```
+
+Result: 6400 streams, steady CPU 56.2%, measured loopback throughput 28.80 Gbps,
+FLV theoretical 26.65 Gbps (108%). Pull regression remains 6000 streams,
+25.32 Gbps, 100% retention. See [RESULTS.md](./RESULTS.md) for details.
+
+---
+
 ## Workerman native multi-process + CPU pinning (WSL, latest)
 
 2026-11-30. The server switched from the external launcher
@@ -49,7 +67,7 @@ Windows command-line limit); pull benchmarks use **srs-bench sb_rtmp_load**.
 | Audio | AAC 44.1 kHz stereo, 128 kbps |
 | Real bitrate | **4.151 Mbps** (15.6 MB ÷ 30.067 s) |
 | Push mode | `-c copy` (no transcode, pure RTMP remux) |
-| Client | Linux ffmpeg in WSL, **400 streams per process**, `-use_fifo 1` |
+| Client | Linux ffmpeg in WSL, **150 streams per process** (recalibrated 2026-12-03), `-use_fifo 1` |
 | Server | **8 ingest workers**, `-re` real-time pacing |
 
 **Ramp curve** (+400 streams per batch):

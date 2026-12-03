@@ -282,8 +282,8 @@ Reproduce with:
 ```bash
 php tests/smoke.php
 
-# Push benchmark (WSL): 8 ingest workers, 400 streams per Linux ffmpeg
-MP_CPU_AFFINITY=1 bash tests/bench/ramp_push_linux.sh 8 400 8000 400
+# Push benchmark (WSL): 8 ingest workers, 150 streams per Linux ffmpeg
+MP_CPU_AFFINITY=1 bash tests/bench/ramp_push_linux.sh 8 150 6400 400
 
 # Pull benchmark (WSL): 8 play workers, fixed 6000 concurrent streams
 bash tests/bench/hold_pull.sh 8 6000 60 2

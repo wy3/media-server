@@ -275,8 +275,8 @@ PHP 8.3.6 / event 3.2.0）、1080p30 4096 kb/s、Linux ffmpeg `-c copy` 推流
 ```bash
 php tests/smoke.php
 
-# 推流压测（WSL）：8 个 ingest 进程，每个 Linux ffmpeg 400 路
-MP_CPU_AFFINITY=1 bash tests/bench/ramp_push_linux.sh 8 400 8000 400
+# 推流压测（WSL）：8 个 ingest 进程，每个 Linux ffmpeg 150 路
+MP_CPU_AFFINITY=1 bash tests/bench/ramp_push_linux.sh 8 150 6400 400
 
 # 拉流压测（WSL）：8 个 play 进程，固定 6000 路并发
 bash tests/bench/hold_pull.sh 8 6000 60 2

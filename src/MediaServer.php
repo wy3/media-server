@@ -7,8 +7,10 @@ namespace MediaServer;
 use Evenement\EventEmitter;
 use MediaServer\Admin\AdminAuth;
 use MediaServer\MediaReader\MediaFrame;
+use MediaServer\MediaReader\VideoFrame;
 use MediaServer\PushServer\PlayStreamInterface;
 use MediaServer\PushServer\PublishStreamInterface;
+use MediaServer\Utils\PlaySendState;
 use MediaServer\Rtmp\RtmpStream;
 use MediaServer\Recorder\Mp4Recorder;
 use MediaServer\Recorder\RecorderManager;
@@ -495,14 +497,40 @@ class MediaServer
 
     /**
      * 按 path 扇出（多进程 play 进程用，无需 publisher 对象）。
+     *
+     * 慢连接按 sendState 分流：PAUSED 完全跳过，WAIT_KEYFRAME 等广播关键帧
+     * 重发序列头后恢复；恢复帧不参与此前播放端建立的组包缓存链。
      */
     static public function sendToPlayersByPath(MediaFrame $frame, string $path): void
     {
+        $isKey = $frame instanceof VideoFrame
+            && $frame->frameType === VideoFrame::VIDEO_FRAME_TYPE_KEY_FRAME;
         $playPackCache = null;
+
         foreach (self::getPlayStreams($path) as $playStream) {
-            if (!$playStream->isPlayerIdling()) {
-                $playPackCache = $playStream->frameSend($frame, $playPackCache);
+            if ($playStream->isPlayerIdling()) {
+                continue;
             }
+
+            switch ($playStream->sendState()) {
+                case PlaySendState::PAUSED:
+                    continue 2;
+
+                case PlaySendState::WAIT_KEYFRAME:
+                    if (!$isKey) {
+                        continue 2;
+                    }
+                    $playStream->sendSequenceHeaders();
+                    $playStream->setSendState(PlaySendState::RUNNING);
+                    $playPackCache = $playStream->frameSend($frame, null);
+                    continue 2;
+
+                case PlaySendState::RUNNING:
+                default:
+                    break;
+            }
+
+            $playPackCache = $playStream->frameSend($frame, $playPackCache);
         }
     }
 

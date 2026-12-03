@@ -213,6 +213,7 @@ class RtmpStream extends EventEmitter implements DuplexMediaStreamInterface
         $bufferStream->on('onData', [$this, 'onStreamData']);
         $bufferStream->on('onError', [$this, 'onStreamError']);
         $bufferStream->on('onClose', [$this, 'onStreamClose']);
+        $this->initPlaySendState($bufferStream->connection);
     }
 
     /**

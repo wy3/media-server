@@ -31,6 +31,12 @@ class SharedMemoryFrameBusPublisher implements FrameBusInterface
     /** @var array<string, int> path => 上次告警的 GOP 起点 seq */
     private array $gopWarnedAt = [];
 
+    /** @var array<string, int> path => 当前 GOP 已丢帧数 */
+    private array $droppedFrames = [];
+
+    /** @var array<string, int> path => 上次告警的 GOP 帧数 */
+    private array $dropWarnedAt = [];
+
     /**
      * @param int $frameSlots 帧索引槽数（可容纳帧数）
      * @param int $dataKb 单个 GOP 环容量 KB
@@ -60,18 +66,39 @@ class SharedMemoryFrameBusPublisher implements FrameBusInterface
         $payload = (string)$frame;
         $isKey = $this->isKeyFrame($frame);
         $special = $this->specialFrame($frame);
+        if ($special !== 0) {
+            $this->segments[$path]->write(
+                $payload,
+                $isKey,
+                $frame->FRAME_TYPE,
+                $frame->timestamp ?? 0,
+                $special
+            );
+            return;
+        }
 
-        $this->segments[$path]->write(
-            $payload,
-            $isKey,
-            $frame->FRAME_TYPE,
-            $frame->timestamp ?? 0,
-            $special
-        );
+        $ret = $this->segments[$path]->write($payload, $isKey, $frame->FRAME_TYPE, $frame->timestamp ?? 0);
+        if ($ret === 0) {
+            $this->droppedFrames[$path] = ($this->droppedFrames[$path] ?? 0) + 1;
+            $gop = $this->gopCount[$path] ?? 0;
+            if (($this->dropWarnedAt[$path] ?? -1) !== $gop) {
+                $this->dropWarnedAt[$path] = $gop;
+                logger()->warning(
+                    'SHM ring full, dropping frames in GOP {gop}: path={path} dropped={n}',
+                    [
+                        'gop' => $gop,
+                        'path' => $path,
+                        'n' => $this->droppedFrames[$path],
+                    ]
+                );
+            }
+            return;
+        }
 
         // GOP 完整性保障：GOP 帧数不能超过槽位数，否则会覆盖本 GOP 开头
         if ($isKey || !isset($this->gopCount[$path])) {
             $this->gopCount[$path] = 1;
+            unset($this->droppedFrames[$path]);
         } else {
             $this->gopCount[$path]++;
         }
@@ -89,7 +116,13 @@ class SharedMemoryFrameBusPublisher implements FrameBusInterface
      */
     public function notifyStreamEnd(string $path): void
     {
-        unset($this->segments[$path], $this->gopCount[$path], $this->gopWarnedAt[$path]);
+        unset(
+            $this->segments[$path],
+            $this->gopCount[$path],
+            $this->gopWarnedAt[$path],
+            $this->droppedFrames[$path],
+            $this->dropWarnedAt[$path]
+        );
     }
 
     /**

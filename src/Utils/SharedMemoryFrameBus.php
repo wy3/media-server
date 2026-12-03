@@ -278,7 +278,7 @@ class SharedMemoryFrameBus
     }
 
     /**
-     * 写帧。返回写入的 seq。
+     * 写帧。返回写入的 seq；0 表示 GOP 环容量不足、整帧丢弃。
      *
      * GOP 段式写入：I 帧（isKey=true）把数据写指针归零重头写，
      * 后续帧连续追加；下一个 I 帧到来时整体覆盖上一个 GOP。
@@ -288,7 +288,7 @@ class SharedMemoryFrameBus
      * @param int $frameType 帧类型（0=meta 1=video 2=audio）
      * @param int $timestamp 时间戳
      * @param int $special 特殊帧：0=普通 1=meta 2=avcseq 3=aacseq 4=hevcseq
-     * @return int seq
+     * @return int seq（普通帧 >0，序列头返回 0，环满丢帧返回 0）
      */
     public function write(string $payload, bool $isKey = false, int $frameType = 1, int $timestamp = 0, int $special = 0): int
     {
@@ -318,8 +318,8 @@ class SharedMemoryFrameBus
             : (int)unpack('J', shmop_read($this->shm, $this->slotOffset + self::OFF_DATA_WRITE, 8))[1];
 
         if ($dataWrite + $len > $gopSize) {
-            // GOP 超过环容量：丢弃本 GOP 已写部分，从环首重来（避免越界写）
-            $dataWrite = 0;
+            // 环满时整帧丢弃，保护当前 GOP 的 I 帧不被覆盖
+            return 0;
         }
 
         $dataOff = $dataWrite;

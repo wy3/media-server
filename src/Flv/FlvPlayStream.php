@@ -11,6 +11,7 @@ use MediaServer\MediaReader\MediaFrame;
 use MediaServer\MediaReader\MetaDataFrame;
 use MediaServer\MediaReader\VideoFrame;
 use MediaServer\MediaServer;
+use MediaServer\PushServer\PlaySendStateTrait;
 use MediaServer\PushServer\PlayStreamInterface;
 use MediaServer\Utils\PlayPackCache;
 use MediaServer\Utils\WMChunkStreamInterface;
@@ -20,6 +21,8 @@ use function ord;
 
 class FlvPlayStream extends EventEmitter implements PlayStreamInterface
 {
+    use PlaySendStateTrait;
+
     protected string $playPath = '';
     /**
      * @var WMChunkStreamInterface
@@ -45,6 +48,7 @@ class FlvPlayStream extends EventEmitter implements PlayStreamInterface
         $input->on('error', [$this, 'onStreamError']);
         $input->on('close', [$this, 'close']);
         $this->playPath = $playPath;
+        $this->initPlaySendState($input->connection());
     }
 
     public function __destruct()
@@ -132,38 +136,7 @@ class FlvPlayStream extends EventEmitter implements PlayStreamInterface
         }
 
 
-        /**
-         * meta data send
-         */
-        if ($publishStream->isMetaData()) {
-            $metaDataFrame = $publishStream->getMetaDataFrame();
-            $this->sendMetaDataFrame($metaDataFrame);
-        }
-
-        /**
-         * avc sequence send
-         */
-        if ($publishStream->isAVCSequence()) {
-            $avcFrame = $publishStream->getAVCSequenceFrame();
-            $this->sendVideoFrame($avcFrame);
-        }
-
-        /**
-         * hevc sequence send（H.265 必须先把 hvcC 发给播放端，否则解码器拿不到配置）
-         */
-        if ($publishStream->isHEVCSequence()) {
-            $hevcFrame = $publishStream->getHEVCSequenceFrame();
-            $this->sendVideoFrame($hevcFrame);
-        }
-
-
-        /**
-         * aac sequence send
-         */
-        if ($publishStream->isAACSequence()) {
-            $aacFrame = $publishStream->getAACSequenceFrame();
-            $this->sendAudioFrame($aacFrame);
-        }
+        $this->sendSequenceHeaders();
 
         //gop 发送
         if ($this->isEnableGop()) {
@@ -174,6 +147,39 @@ class FlvPlayStream extends EventEmitter implements PlayStreamInterface
 
         $this->isPlayerIdling = false;
         $this->isPlaying = true;
+    }
+
+    public function sendSequenceHeaders(): void
+    {
+        $publishStream = MediaServer::getPublishStream($this->getPlayPath());
+        if ($publishStream === null) {
+            return;
+        }
+
+        if ($publishStream->isMetaData()) {
+            $metaDataFrame = $publishStream->getMetaDataFrame();
+            if ($metaDataFrame !== null) {
+                $this->sendMetaDataFrame($metaDataFrame);
+            }
+        }
+        if ($publishStream->isAVCSequence()) {
+            $avcFrame = $publishStream->getAVCSequenceFrame();
+            if ($avcFrame !== null) {
+                $this->sendVideoFrame($avcFrame);
+            }
+        }
+        if ($publishStream->isHEVCSequence()) {
+            $hevcFrame = $publishStream->getHEVCSequenceFrame();
+            if ($hevcFrame !== null) {
+                $this->sendVideoFrame($hevcFrame);
+            }
+        }
+        if ($publishStream->isAACSequence()) {
+            $aacFrame = $publishStream->getAACSequenceFrame();
+            if ($aacFrame !== null) {
+                $this->sendAudioFrame($aacFrame);
+            }
+        }
     }
 
     /**

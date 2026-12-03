@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace MediaServer\Utils;
 
+use MediaServer\ServerConfig;
 use MediaServer\Utils\Timer as AdaptiveTimer;
 use Workerman\Events\EventInterface;
 use Workerman\Worker;
@@ -25,6 +26,9 @@ class SharedMemoryFrameBusConsumer
 {
     /** 等待推流开始的超时秒数（subscribe.req 返回 awaiting 后） */
     public const AWAIT_TIMEOUT = 10.0;
+
+    /** 慢连接进入 PAUSED / WAIT_KEYFRAME 后的剔除超时秒数。 */
+    public const STALL_TIMEOUT = 15.0;
 
     /**
      * 无帧可发时的退避间隔（秒）。
@@ -63,6 +67,9 @@ class SharedMemoryFrameBusConsumer
 
     /** @var array<int, int> key => 上次告警的 seq（覆盖丢失告警去重） */
     private array $gapWarned = [];
+
+    /** 轮转所有流的起始游标 */
+    private int $pollCursor = 0;
 
     private StreamRegistryClient $registry;
 
@@ -462,7 +469,7 @@ class SharedMemoryFrameBusConsumer
     }
 
     /**
-     * 刷帧主循环：只处理仍有订阅者的流。
+     * 刷帧主循环：时间预算内按顺序轮转所有流，每路每轮最多 dispatch 1 帧。
      *
      * 无播放端且无 per-path 回调的流跳过刷帧（并释放 shm 段），
      * 避免 play 进程在无人观看时空转烧 CPU。
@@ -472,10 +479,42 @@ class SharedMemoryFrameBusConsumer
     private function pollFrames(): int
     {
         $frames = 0;
+        $keys = array_keys($this->paths);
+        $total = count($keys);
+        if ($total === 0) {
+            return 0;
+        }
 
-        foreach ($this->paths as $key => $path) {
-            // 播放端还在，或有 per-path 回调（record 等）→ 保持刷帧
+        $deadline = microtime(true) + ServerConfig::$pollBudgetMs / 1000;
+        $start = $this->pollCursor % $total;
+        $processed = 0;
+
+        for ($i = 0; $i < $total; $i++) {
+            if (microtime(true) >= $deadline) {
+                break;
+            }
+
+            $key = $keys[($start + $i) % $total];
+            $path = $this->paths[$key];
+            $processed++;
             $hasPlayers = \MediaServer\MediaServer::getPlayStreams($path) !== [];
+            if ($hasPlayers) {
+                foreach (\MediaServer\MediaServer::getPlayStreams($path) as $ps) {
+                    if ($ps->isStalled(self::STALL_TIMEOUT)) {
+                        logger()->warning(
+                            '[consumer] closing stalled player path={path} pid={pid} state={state} stalled={s}s peakBuffer={n}',
+                            [
+                                'path' => $path,
+                                'pid' => getmypid(),
+                                'state' => method_exists($ps, 'sendStateLabel') ? $ps->sendStateLabel() : $ps->sendState(),
+                                's' => method_exists($ps, 'stalledFor') ? round($ps->stalledFor(), 3) : self::STALL_TIMEOUT,
+                                'n' => method_exists($ps, 'peakSendBufferSize') ? $ps->peakSendBufferSize() : 0,
+                            ]
+                        );
+                        $ps->playClose();
+                    }
+                }
+            }
             if (!$hasPlayers && !isset($this->callbacks[$key])) {
                 // 释放段缓存，等订阅回来再重建
                 if (isset($this->segments[$key])) {
@@ -491,18 +530,21 @@ class SharedMemoryFrameBusConsumer
                     continue;
                 }
             }
-            $frames += $this->dispatch($key, $path);
+            $frames += $this->dispatch($key, $path, $deadline);
         }
 
+        $this->pollCursor = $processed > 0 ? ($start + $processed - 1) % $total : $start;
         return $frames;
     }
 
     /**
-     * 追指定流的所有新帧（连续读语义）。
+     * 追指定流的新帧（连续读语义）。
+     *
+     * 每轮最多发送 $maxFrames 帧，并在 $deadline 到达时立即停止。
      *
      * @return int 本次扇出的帧数
      */
-    private function dispatch(int $key, string $path): int
+    public function dispatch(int $key, string $path, float $deadline, int $maxFrames = 1): int
     {
         if ($path === '') return 0;
 
@@ -521,6 +563,7 @@ class SharedMemoryFrameBusConsumer
         // 序列头（专用槽）作为流的首批帧喂给回调；缺的后续刷帧补喂
         $seqSlots = [1 => $seg->readMeta(), 2 => $seg->readAvcSequence(), 4 => $seg->readHevcSequence(), 3 => $seg->readAacSequence()];
         foreach ($seqSlots as $specialId => $sf) {
+            if (microtime(true) >= $deadline || $sent >= $maxFrames) break;
             if ($sf === null) { unset($this->seqFed[$key][$specialId]); continue; }
             if ($this->seqFed[$key][$specialId] ?? false) continue;
             $this->seqFed[$key][$specialId] = true;
@@ -550,6 +593,7 @@ class SharedMemoryFrameBusConsumer
 
         // 连续读取
         while ($this->lastReadSeq[$key] < $writeSeq) {
+            if (microtime(true) >= $deadline || $sent >= $maxFrames) break;
             $seq = $this->lastReadSeq[$key] + 1;
             $frame = $seg->read($seq);
             $this->lastReadSeq[$key] = $seq;

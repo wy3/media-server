@@ -33,6 +33,43 @@ interface PlayStreamInterface extends EventEmitterInterface
     public function playClose(): void;
 
     /**
+     * 获取当前发送状态。
+     */
+    public function sendState(): int;
+
+    /**
+     * 设置发送状态并重置停留计时。
+     */
+    public function setSendState(int $state): void;
+
+    /**
+     * 当前非 RUNNING 状态是否已超过超时时间。
+     *
+     * @param float $timeout 超时秒数
+     */
+    public function isStalled(float $timeout): bool;
+
+    /**
+     * 当前状态已停留的秒数。
+     */
+    public function stalledFor(): float;
+
+    /**
+     * 当前发送状态的稳定日志标签。
+     */
+    public function sendStateLabel(): string;
+
+    /**
+     * 观测到的最大发送缓冲字节数。
+     */
+    public function peakSendBufferSize(): int;
+
+    /**
+     * 重发解码配置（meta / AVC / HEVC / AAC 序列头），不重发 FLV 文件头与 GOP 历史帧。
+     */
+    public function sendSequenceHeaders(): void;
+
+    /**
      * 获取当前路径
      */
     public function getPlayPath(): string;

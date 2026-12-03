@@ -29,6 +29,11 @@ class WMWsChunkStream implements WMChunkStreamInterface
     }
 
 
+    public function connection(): ?TcpConnection
+    {
+        return $this->connection;
+    }
+
     public function write(string $data): void
     {
         $this->connection->send($data);

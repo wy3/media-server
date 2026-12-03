@@ -1,6 +1,6 @@
 # 07. 刷帧调度与慢连接治理（实现说明）
 
-> 状态：待实现  
+> 状态：已实现
 > 关联：[02-shared-memory.md](./02-shared-memory.md)、[08-ring-overflow-policy.md](./08-ring-overflow-policy.md)
 
 ## 0. 设计说明

@@ -10,8 +10,8 @@
 | [02-shared-memory.md](./02-shared-memory.md) | 共享内存数据面与段布局 |
 | [03-ipc-and-state.md](./03-ipc-and-state.md) | 控制面协议与共享状态 |
 | [06-registry-protocol.md](./06-registry-protocol.md) | 流注册表协议 |
-| [07-play-scheduling-design.md](./07-play-scheduling-design.md) | 刷帧调度与慢连接治理（**设计，未实现**） |
-| [08-ring-overflow-policy.md](./08-ring-overflow-policy.md) | 共享内存环满策略（**设计，未实现**） |
+| [07-play-scheduling-design.md](./07-play-scheduling-design.md) | 刷帧调度与慢连接治理（**已实现**） |
+| [08-ring-overflow-policy.md](./08-ring-overflow-policy.md) | 共享内存环满策略（**已实现**） |
 
 ## 启动入口
 
