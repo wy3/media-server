@@ -447,6 +447,11 @@ class MediaServer
             $p_stream->removeListener('on_frame', self::class . '::publisherOnFrame');
             $p_stream->is_on_frame = false;
         }
+
+        // play 进程：最后一个播放端离开 → 停止刷帧循环，进程回到完全空闲
+        if (self::$processRole === 'play') {
+            self::$frameBusConsumer?->playerDetached();
+        }
     }
 
     static protected function addPlayerStream(PlayStreamInterface $playerStream): void
@@ -574,6 +579,11 @@ class MediaServer
         });
 
         self::addPlayerStream($playerStream);
+
+        // play 进程：首个播放端接入 → 启动刷帧循环（0 间隔自续，无帧退避）
+        if (self::$processRole === 'play') {
+            self::$frameBusConsumer?->playerAttached();
+        }
 
         // 多进程 play 进程：向 control 订阅这路流
         // 同一进程对同一路流只订阅一次（consumer 侧另有幂等兜底）

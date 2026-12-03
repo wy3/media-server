@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace MediaServer\Utils;
 
-use Workerman\Timer;
+use MediaServer\Utils\Timer as AdaptiveTimer;
 use Workerman\Events\EventInterface;
 use Workerman\Worker;
 
@@ -17,13 +17,23 @@ use Workerman\Worker;
  *   - 播放接入：subscribe.req 异步等回复——publishing 立即消费；
  *     awaiting 挂起等 notify.publish（10s 超时关闭并 subscribe.cancel）；
  *     拒绝则关闭该路播放
- *   - 帧数据：固定间隔（默认 50ms）Timer 直接刷各流 shm 段 writeSeq，
- *     连续读取未推送帧并扇出。帧路径零消息传递，帧延迟上界 = 刷帧间隔
+ *   - 帧数据：自适应 Timer 直接刷各流 shm 段 writeSeq，连续读取未推送帧
+ *     并扇出。帧路径零消息传递：有帧可发时下一轮立即重排（0 间隔，帧延迟
+ *     上界≈0），无帧时退避到 IDLE_INTERVAL，避免空转打满 CPU
  */
 class SharedMemoryFrameBusConsumer
 {
     /** 等待推流开始的超时秒数（subscribe.req 返回 awaiting 后） */
     public const AWAIT_TIMEOUT = 10.0;
+
+    /**
+     * 无帧可发时的退避间隔（秒）。
+     *
+     * 有帧时刷帧定时器 0 间隔自续（立即进入下一轮），一旦某轮没有发出任何
+     * 帧就退避到这里。10ms 是「不空转烧 CPU」与「新帧到达后尽快恢复」的
+     * 折中：即使某轮恰好空转，最坏也只增加 10ms 起播/追帧延迟。
+     */
+    public const IDLE_INTERVAL = 0.01;
 
     /** @var array<int, string> key => path */
     private array $paths = [];
@@ -95,13 +105,17 @@ class SharedMemoryFrameBusConsumer
     /**
      * @param int $frameSlots 帧索引槽数
      * @param int $dataKb 单个 GOP 环容量 KB
-     * @param float $pollInterval 刷帧间隔秒（0.05 = 帧延迟上界 50ms）
+     * @param float $idleInterval 无帧可发时的退避间隔秒（有帧时固定 0 间隔自续）
+     * @param bool $playerDriven 刷帧循环是否由播放端驱动：
+     *   true  → 首个播放端接入时启动、最后一个播放端离开时停止（play 进程）；
+     *   false → start() 即常驻（record 等没有播放端概念的消费者）
      */
     public function __construct(
         StreamRegistryClient $registry,
         private readonly int $frameSlots = 0,
         private readonly int $dataKb = 0,
-        private readonly float $pollInterval = 0.05
+        private readonly float $idleInterval = 0.05,
+        private readonly bool $playerDriven = false
     ) {
         $this->registry = $registry;
     }
@@ -125,17 +139,18 @@ class SharedMemoryFrameBusConsumer
     }
 
     /**
-     * 启动：刷帧 Timer + control 订阅。必须在 onWorkerStart 中调用。
+     * 启动：control 订阅 + （非播放端驱动时）常驻刷帧循环。
+     * 必须在 onWorkerStart 中调用。
      */
     public function start(): void
     {
         if ($this->registered) return;
 
-        // 刷帧主循环 + awaiting 超时检查
-        Timer::add($this->pollInterval, function () {
-            $this->pollFrames();
-            $this->checkAwaitTimeout();
-        });
+        // record 等消费者没有播放端，start() 即常驻刷帧；
+        // play 进程交给 playerAttached()/playerDetached() 控制启停。
+        if (!$this->playerDriven) {
+            $this->startPollLoop();
+        }
 
         // control 订阅
         $this->registry->onNotify(function (array $ev) {
@@ -157,6 +172,92 @@ class SharedMemoryFrameBusConsumer
     {
         $key = $this->segmentKey($path);
         $this->paths[$key] = $path;
+    }
+
+    /** 刷帧循环的自续定时器会话 ID（null = 未运行）。 */
+    private ?int $pollSession = null;
+
+    /**
+     * 启动刷帧循环。
+     *
+     * 有帧可发时立即重排（0 间隔），无帧时退避到 $idleInterval。
+     * 重复调用无副作用。
+     */
+    private function startPollLoop(): void
+    {
+        if ($this->pollSession !== null) {
+            return;
+        }
+
+        $this->pollSession = AdaptiveTimer::addAdaptive(
+            function (): bool {
+                $frames = $this->pollFrames();
+                $this->checkAwaitTimeout();
+
+                return $frames > 0;
+            },
+            $this->idleInterval,
+            0.0
+        ) ?: null;
+    }
+
+    /**
+     * 停止刷帧循环。
+     */
+    private function stopPollLoop(): void
+    {
+        if ($this->pollSession === null) {
+            return;
+        }
+
+        AdaptiveTimer::del($this->pollSession);
+        $this->pollSession = null;
+    }
+
+    /**
+     * 播放端接入（play 进程由 MediaServer::addPlayer 调用）。
+     *
+     * 首个播放端接入时启动刷帧循环；没有播放端时循环不运行，
+     * 进程保持完全空闲（0% CPU）。
+     */
+    public function playerAttached(): void
+    {
+        if ($this->playerDriven) {
+            $this->startPollLoop();
+        }
+    }
+
+    /**
+     * 播放端离开（play 进程由 MediaServer::delPlayerStream 调用）。
+     *
+     * 最后一个播放端离开后停止刷帧循环。仍有 awaiting 的订阅时继续运行，
+     * 否则 10s 等待超时永远不会被检查。
+     */
+    public function playerDetached(): void
+    {
+        if (!$this->playerDriven) {
+            return;
+        }
+
+        if ($this->hasActivePlayers() || $this->awaiting !== []) {
+            return;
+        }
+
+        $this->stopPollLoop();
+    }
+
+    /**
+     * 本进程是否还有播放端。
+     */
+    private function hasActivePlayers(): bool
+    {
+        foreach ($this->paths as $path) {
+            if (\MediaServer\MediaServer::getPlayStreams($path) !== []) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** @var array<string, bool> path => 已成功订阅（publishing 或 notify.publish） */
@@ -365,9 +466,13 @@ class SharedMemoryFrameBusConsumer
      *
      * 无播放端且无 per-path 回调的流跳过刷帧（并释放 shm 段），
      * 避免 play 进程在无人观看时空转烧 CPU。
+     *
+     * @return int 本次实际扇出的帧数（含序列头），0 表示本轮无数据可发
      */
-    private function pollFrames(): void
+    private function pollFrames(): int
     {
+        $frames = 0;
+
         foreach ($this->paths as $key => $path) {
             // 播放端还在，或有 per-path 回调（record 等）→ 保持刷帧
             $hasPlayers = \MediaServer\MediaServer::getPlayStreams($path) !== [];
@@ -386,16 +491,22 @@ class SharedMemoryFrameBusConsumer
                     continue;
                 }
             }
-            $this->dispatch($key, $path);
+            $frames += $this->dispatch($key, $path);
         }
+
+        return $frames;
     }
 
     /**
      * 追指定流的所有新帧（连续读语义）。
+     *
+     * @return int 本次扇出的帧数
      */
-    private function dispatch(int $key, string $path): void
+    private function dispatch(int $key, string $path): int
     {
-        if ($path === '') return;
+        if ($path === '') return 0;
+
+        $sent = 0;
 
         // 流已结束（同 path 再次推流）：publisher 重建段，重置状态
         if ($this->streamEnded[$key] ?? false) {
@@ -404,7 +515,7 @@ class SharedMemoryFrameBusConsumer
         }
 
         $seg = $this->segments[$key] ?? null;
-        if ($seg === null) return;
+        if ($seg === null) return 0;
         $writeSeq = $seg->writeSeq();
 
         // 序列头（专用槽）作为流的首批帧喂给回调；缺的后续刷帧补喂
@@ -421,6 +532,7 @@ class SharedMemoryFrameBusConsumer
                     $cb($path, $sf['payload'], $sf['seq'], $sf['isKey'], $sf['frameType'], $sf['timestamp'], $sf['special']);
                 }
             }
+            $sent++;
         }
 
         // 首次接入：若播放端已通过 startPlay 做 GOP 回填，从回填结束处继续；
@@ -459,12 +571,15 @@ class SharedMemoryFrameBusConsumer
                         $cb($path, $frame['payload'], $frame['seq'], $frame['isKey'], $frame['frameType'], $frame['timestamp'], $frame['special']);
                     }
                 }
+                $sent++;
             } catch (\Throwable $e) {
                 logger()->warning('[consumer] frame dispatch error seq={seq}: {msg} @ {file}:{line}', [
                     'seq' => $seq, 'msg' => $e->getMessage(), 'file' => $e->getFile(), 'line' => $e->getLine(),
                 ]);
             }
         }
+
+        return $sent;
     }
 
     /**

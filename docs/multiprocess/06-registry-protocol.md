@@ -127,8 +127,20 @@ sequenceDiagram
 
 ### 4.3 刷帧（数据面，与注册表无关）
 
-play/record 进程以固定间隔（默认 50ms）Timer 直接读各流 shm 段头 `writeSeq`，
-连续读取未推送帧并扇出。**帧路径零消息传递**，帧延迟上界 = 刷帧间隔。
+play/record 进程直接读各流 shm 段头 `writeSeq`，连续读取未推送帧并扇出。
+**帧路径零消息传递**，也没有 UDP 组播通知（通知机制是纯拉取）。
+
+刷帧节奏由 `SharedMemoryFrameBusConsumer` 自适应控制
+（[详细说明](./02-shared-memory.md#32-播放端驱动的自适应轮询现行实现)）：
+
+| 轮次结果 | 下一轮间隔 |
+|---|---|
+| 本轮扇出了帧 | **0 间隔**（立即重排，帧延迟≈0） |
+| 本轮无帧可发 | **10ms**（`IDLE_INTERVAL`，避免空转打满 CPU） |
+
+play 进程的刷帧循环还**由播放端驱动**：首个播放端接入时启动，
+最后一个离开时停止（无播放端时进程完全空闲，CPU 0%）。
+record 进程没有播放端概念，`start()` 即常驻。
 
 ### 4.4 踢出
 
@@ -159,5 +171,8 @@ sequenceDiagram
 | 客户端 | `StreamRegistryClient`（request/send/push 三原语 + 自动重连） |
 | ingest 接线 | `MediaServer::addPublishAsync()`（publish.req 等待 ack 后才完成注册） |
 | play 接线 | `MediaServer::addPlayerAsync()`（subscribe.req → publishing/awaiting/rejected） |
-| 数据面 | `SharedMemoryFrameBusConsumer`（50ms 刷帧）+ `SharedMemoryFrameBus`（单 GOP 段） |
+| 数据面 | `SharedMemoryFrameBusConsumer`（播放端驱动 + 自适应刷帧）+ `SharedMemoryFrameBus`（单 GOP 段）+ `Utils\Timer`（0 间隔自续） |
+
+> 刷帧的时间预算、多路轮转与慢连接治理尚未实现，
+> 设计见 [07-play-scheduling-design.md](./07-play-scheduling-design.md)。
 | 持久化 | SQLite `record/registry.db`（1s 批量落盘，仅作 control 崩溃恢复） |

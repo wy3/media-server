@@ -10,6 +10,8 @@
 | [02-shared-memory.md](./02-shared-memory.md) | 共享内存数据面与段布局 |
 | [03-ipc-and-state.md](./03-ipc-and-state.md) | 控制面协议与共享状态 |
 | [06-registry-protocol.md](./06-registry-protocol.md) | 流注册表协议 |
+| [07-play-scheduling-design.md](./07-play-scheduling-design.md) | 刷帧调度与慢连接治理（**设计，未实现**） |
+| [08-ring-overflow-policy.md](./08-ring-overflow-policy.md) | 共享内存环满策略（**设计，未实现**） |
 
 ## 启动入口
 
@@ -31,7 +33,7 @@ Windows 入口仅用于本地开发与联调；生产部署请使用 Linux / WSL
 | 录像 | `recordCount` 个独立进程，无监听端口 |
 | 注册中心 | 端口 **18090**，单实例 control |
 | 管理后台 | 端口 **18099**，admin 进程提供静态页面、管理 API 与录像回放 |
-| 帧跨进程 | 共享内存帧总线；play/record 以 50ms 周期刷帧 |
+| 帧跨进程 | 共享内存帧总线；play/record 自适应刷帧（有帧 0 间隔 / 无帧退避 10ms），play 由播放端驱动启停 |
 | 流注册与统计 | control 注册表；ingest 上报流详情，admin 查询聚合结果 |
 | 跨机器扩展 | 不支持 |
 
