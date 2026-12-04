@@ -44,6 +44,12 @@ final class PlayProcess
                 string $path, string $payload, int $seq, bool $isKey, int $frameType, int $timestamp, int $special
             ) {
                 MediaServer::addShmPublishStream($path);
+                // 序列头/meta（special>0）由 startPlay() 在 GOP 回填前统一发送；
+                // consumer 的首帧补喂是给 record 进程初始化编码器用的，
+                // play 进程再发一次会造成 FLV 序列头/onMetaData 重复。
+                if ($special > 0) {
+                    return;
+                }
                 $frame = match ($frameType) {
                     \MediaServer\MediaReader\MediaFrame::VIDEO_FRAME => new \MediaServer\MediaReader\VideoFrame($payload, $timestamp),
                     \MediaServer\MediaReader\MediaFrame::AUDIO_FRAME => new \MediaServer\MediaReader\AudioFrame($payload, $timestamp),
@@ -72,6 +78,9 @@ final class PlayProcess
                     'data' => [
                         'playCount' => $stats['playCount'],
                         'memory' => $stats['memory'],
+                        'memoryPeak' => $stats['memoryPeak'],
+                        'playBitrate' => $stats['playBitrate'],
+                        'startTime' => $stats['time'] - $stats['uptime'],
                         'streams' => MediaServer::getPlayStreamCount(),
                     ],
                 ]);

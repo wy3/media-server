@@ -1,0 +1,4 @@
+# Vite 产物文件名基于源码字节计算 hash；统一前端源码和产物为 LF，
+# 避免 core.autocrlf=true 的本地 checkout 与 CI（LF）构建出不同产物。
+/web/** text eol=lf
+/public/admin/** text eol=lf

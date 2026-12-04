@@ -143,6 +143,9 @@ class SharedMemoryFrameBus
             }
             if ($this->shm !== false) {
                 $this->createdByMe = 1;
+                // 生产者每次打开 slot 都代表一次新的推流会话：无论 path 是否与上次相同，
+                // 都必须整槽重置。同 path 重推常见于换编码/分辨率（H264→H265），
+                // 若只看 path 是否变化就跳过清理，旧序列头/GOP 帧会残留并污染新流。
                 $this->initHeader();
             }
         }
@@ -191,6 +194,17 @@ class SharedMemoryFrameBus
         shmop_write($this->shm, pack('N', 0), $b + self::OFF_FLAGS);
         shmop_write($this->shm, pack('J', 0), $b + self::OFF_DATA_WRITE);
         shmop_write($this->shm, pack('N', 0), $b + self::OFF_GOP_BROKEN);
+
+        // 清空序列头槽：arena 槽位会被不同流复用，残留的 avcC/hvcC 会被
+        // 新流误读成自己的序列头，导致不同编码的流串轨。
+        $blank = str_repeat("\0", self::SEQ_SLOT_SIZE);
+        for ($i = 0; $i < 4; $i++) {
+            shmop_write($this->shm, $blank, $b + self::HEADER_SIZE + $i * self::SEQ_SLOT_SIZE);
+        }
+        // 帧索引与 GOP 环也必须清零：旧帧的 seq/CRC 可能恰好与新流重合。
+        $frameZoneSize = $this->frameSlots * self::FRAME_HEAD + $this->gopBlocks * self::GOP_BLOCK;
+        $frameZone = str_repeat("\0", $frameZoneSize);
+        shmop_write($this->shm, $frameZone, $this->frameBase());
     }
 
     private function frameBase(): int
