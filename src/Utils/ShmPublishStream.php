@@ -40,12 +40,16 @@ final class ShmPublishStream implements PublishStreamInterface
 
     public function __construct(
         private readonly string $path,
-        private readonly array $shmLayout = []   // control 下发的 shm 布局（arena 槽位），空 = 单流段
+        private readonly array $shmLayout = []   // control 下发的 shm 布局（arena 槽位）
     ) {
+        // 只支持 arena 模式；缺布局说明注册协议异常，直接抛错暴露。
+        if (!isset($shmLayout['arena'], $shmLayout['slot'])) {
+            throw new \RuntimeException("Missing arena layout for path: {$path}");
+        }
         $this->seg = new SharedMemoryFrameBus(
             $path, 0, 0, false,
-            isset($shmLayout['arena']) ? (int)$shmLayout['arena'] : -1,
-            isset($shmLayout['slot']) ? (int)$shmLayout['slot'] : -1,
+            (int)$shmLayout['arena'],
+            (int)$shmLayout['slot'],
             isset($shmLayout['slotsPerArena']) ? max(1, (int)$shmLayout['slotsPerArena']) : 0
         );
     }
@@ -147,7 +151,7 @@ final class ShmPublishStream implements PublishStreamInterface
     public function hasCompleteGop(): bool
     {
         $keySeq = $this->seg->lastKeySeq();
-        return $keySeq > 0 && $this->seg->writeSeq() > $keySeq;
+        return !$this->seg->gopBroken() && $keySeq > 0 && $this->seg->writeSeq() > $keySeq;
     }
 
     public function getPublishStreamInfo(): array

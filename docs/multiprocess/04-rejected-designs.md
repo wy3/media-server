@@ -33,7 +33,7 @@ sequenceDiagram
 | **交给 Workerman `TcpConnection`** | ✅ **能接管，`onMessage` 正常触发** |
 | 父进程 export 后关闭原 socket | ✅ 子进程仍能读到已缓冲数据 |
 
-完整链路实测输出：
+完整流程实测输出：
 
 ```
 PARENT: export => 'php_wsa_for_0'
@@ -104,7 +104,7 @@ Gateway 与 Worker 之间建立普通 TCP 连接，双向转发字节。全流�
 
 ## 三方案对比
 
-| 维度 | A. socket 移交 | B. 代理转发 | C. 共享内存扇出（采用） |
+| 维度 | A. socket 移交 | B. 代理转发 | C. 共享内存帧分发（采用） |
 |---|---|---|---|
 | 杀软风险 | **高（已实测被拦）** | 无 | 无 |
 | Gateway 是否承载媒体流量 | 否 | **是（瓶颈）** | 否 |

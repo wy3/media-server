@@ -40,6 +40,17 @@ final class ServerConfig
     /** 各进程连接 control 的地址 */
     public static string $registryClientAddr = '127.0.0.1:18090';
 
+    /** 单轮刷帧处理下一路流前的时间预算（毫秒，MP_POLL_BUDGET_MS） */
+    public static float $pollBudgetMs = 4.0;
+
+    // ── 共享内存（arena 是唯一布局，单流段模式已移除）──
+    /** 每段槽数（MP_SHM_SLOTS_PER_ARENA，只调容量，不能关闭） */
+    public static int $shmSlotsPerArena = 64;
+    /** 帧索引槽数（MP_SHM_FRAMESLOTS，0 = 用默认 200） */
+    public static int $shmFrameSlots = 0;
+    /** GOP 环容量 KB（MP_SHM_DATAKB，0 = 用默认 2048） */
+    public static int $shmDataKb = 0;
+
     /**
      * 用环境变量覆盖配置（压测 / 容器场景）。
      *
@@ -62,6 +73,10 @@ final class ServerConfig
             'MP_REGISTRY_HOST' => &self::$registryHost,
             'MP_REGISTRY_PORT' => &self::$registryPort,
             'MP_REGISTRY_CLIENT_ADDR' => &self::$registryClientAddr,
+            'MP_POLL_BUDGET_MS' => &self::$pollBudgetMs,
+            'MP_SHM_SLOTS_PER_ARENA' => &self::$shmSlotsPerArena,
+            'MP_SHM_FRAMESLOTS' => &self::$shmFrameSlots,
+            'MP_SHM_DATAKB' => &self::$shmDataKb,
             'MP_INGEST_COUNT' => &self::$ingestCount,
             'MP_PLAY_COUNT' => &self::$playCount,
             'MP_RECORD_COUNT' => &self::$recordCount,
@@ -71,7 +86,11 @@ final class ServerConfig
             if ($v === false || $v === '') {
                 continue;
             }
-            $prop = is_int($prop) ? (int)$v : $v;
+            if (is_float($prop)) {
+                $prop = (float)$v;
+            } else {
+                $prop = is_int($prop) ? (int)$v : $v;
+            }
         }
     }
 }

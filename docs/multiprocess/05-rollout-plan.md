@@ -1,4 +1,4 @@
-# 05. 落地阶段与风险
+# 05. 实施阶段与风险
 
 ## 1. 分阶段推进
 
@@ -7,10 +7,10 @@
 | **0** | 启用 `event` 扩展 + 事件循环（Windows） | Windows | 低 | 压测 300+ 路不掉帧 |
 | **1** | 单点状态外移（token → SQLite） | 全平台 | 低 | 现有 53 项 smoke 全绿 |
 | **2** | `FrameBusInterface` + `InProcessFrameBus` | 全平台 | 低 | 行为等同现状 |
-| **3** | `SharedMemoryFrameBus` + 扇出验证 | Linux | 中 | 脱离业务单独测 |
+| **3** | `SharedMemoryFrameBus` + 帧分发验证 | Linux | 中 | 脱离业务单独测 |
 | **4** | 录像池独立 | Linux | 中 | fMP4 输出可对比 |
 | **5** | 推流池 / 播放池拆分 + `reuseport` | Linux | 高 | 需压测 |
-| **6** | 录像池分片（按 path 哈希）+ 背压 + 关键帧回溯 | Linux | 高 | 慢盘模拟 |
+| **6** | 录像池分片（按 path 哈希）+ 限速等待 + 关键帧回溯 | Linux | 高 | 慢盘模拟 |
 
 ### 阶段 0：Windows 启用 `event` 事件循环
 
@@ -50,7 +50,7 @@ extension=event
 |---|---|
 | 用户环境没装扩展 | 自动探测，没装就退回 `select` 并打警告 |
 | 装错版本（PHP 8.4 NTS vs TS） | 文档写明必须 `8.4-nts-vs17-x64` |
-| 忘记启用 `sockets` | `event` 加载失败会明确报错，不会静默降级 |
+| 忘记启用 `sockets` | `event` 加载失败会明确报错，不会自动切换行为 |
 
 ### 阶段 6 为什么必须包含「录像池分片」
 
@@ -94,7 +94,7 @@ extension=event
 `SharedMemoryFrameBus` + 段头结构 + **UDP 组播通知 + EV_READ 唤醒**。
 
 **可脱离业务验证**：写 N 帧，多消费者通过组播通知读取，校验 crc 全一致。
-现有验证脚本见 `tests/bench/verify_*.php`（shmop 基础/跨进程、帧扇出、组播、EV_READ）。
+现有验证脚本见 `tests/bench/verify_*.php`（shmop 基础/跨进程、帧分发、组播、EV_READ）。
 
 > **2026-11-26 决策更新**：消费者同步从原计划的 Timer 轮询改为 UDP 组播通知。
 > 原因：Windows Timer 1ms 实测 15ms（延迟过高）；星形单播 1000路×30fps×10进程
@@ -113,7 +113,7 @@ extension=event
 
 **前置条件**：确认 Linux 上 `reuseport` 能正常分流（Windows 实测不分流）。
 
-### 阶段 6：背压与关键帧
+### 阶段 6：限速等待与关键帧
 
 补齐"不丢帧"承诺所需的机制。
 
@@ -127,12 +127,12 @@ extension=event
 | **组播通知丢包** | 低 | 单机 loopback 不丢包；跨机不支持 | 帧在 shmop 中，丢通知不丢帧；下帧通知带同 key 自然追上 |
 | **组播串扰（收到别人的包）** | 中 | 固定 group+port 会双向串扰 | 三重隔离：随机 group + 随机 port + magic token（实测 `other=0`），见 02 文档 3.0 |
 | **Linux loopback 路由黑洞** | 中 | 不指定 `IP_MULTICAST_IF` 时组播走 eth0，send 成功但收不到 | 发送/接收两端都显式绑定 `127.0.0.1`；Windows 用整数索引 |
-| **Workerman Event 不支持 PHP8 Socket 对象** | 中 | `socket_create()` 返回的 Socket 对象无法 `(int)$fd` 转换，Event::add 报错 | 用 `stream_socket_server('udp://')` 创建；payload 固定 4 字节对齐 |
-| **录像背压实现** | 高 | 不丢帧要求阻塞生产者，且必须收敛到单路流 | 阶段 6 重点验证 |
+| **Workerman Event 不支持 PHP8 Socket 对象** | 中 | `socket_create()` 返回的 Socket 对象无法 `(int)$fd` 转换，Event::add 报错 | 用 `stream_socket_server('udp://')` 创建；payload 长度固定为 4 字节 |
+| **录像限速等待实现** | 高 | 不丢帧要求阻塞写入方，并按单路流控制 | 阶段 6 重点验证 |
 | **录像池分片** | 高 | 不分片则一个慢盘拖慢所有流 | 按 path 哈希分片 |
 | **关键帧回溯** | 中高 | GOP 超过缓冲深度时无关键帧 | 维护 `lastKeySeq`，不可用时等待 |
 | **慢盘抖动导致超时** | 中高 | 超时会中断录像 | 缓冲按 5s 设计 + 监控告警 |
-| **段回收正确性** | 中高 | 引用计数错误会导致段泄漏或提前删除 | 超时兜底 + 定期巡检 |
+| **段回收正确性** | 中高 | 引用计数错误会导致段泄漏或提前删除 | 等待超时处理 + 定期巡检 |
 | 共享内存占用量 | 中 | 50 路 1080p ≈ 420 MB | 提供 `shmSlotsPerStream` 配置 |
 | crc32 哈希冲突 | 低 | 不同路径算出同一 key | 段头存 path 做校验 |
 | 跨机器扩展不支持 | 低 | 共享内存限本机 | 已明确 |
@@ -167,7 +167,7 @@ extension=event
 |---|---|
 | Linux `shmop` 跨进程 | Linux |
 | Linux `reuseport` 分流 | Linux |
-| 录像背压在慢盘下的表现 | 压测环境（可限速 IO） |
+| 录像限速等待在慢盘下的表现 | 压测环境（可限制 IO 速度） |
 | 50+ 路并发内存占用 | 压测环境 |
 | `event` 在 Linux 上的表现 | Linux（应该也更快，但未测） |
 

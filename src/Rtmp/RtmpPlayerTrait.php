@@ -10,10 +10,13 @@ use MediaServer\MediaReader\MediaFrame;
 use MediaServer\MediaReader\MetaDataFrame;
 use MediaServer\MediaReader\VideoFrame;
 use MediaServer\MediaServer;
+use MediaServer\PushServer\PlaySendStateTrait;
 use MediaServer\Utils\PlayPackCache;
 
 trait RtmpPlayerTrait
 {
+    use PlaySendStateTrait;
+
     public bool $isPlayerIdling = true;
 
     /**
@@ -63,38 +66,7 @@ trait RtmpPlayerTrait
         //各种发送数据包
         $path = $this->getPlayPath();
         $publishStream = MediaServer::getPublishStream($path);
-        /**
-         * meta data send
-         */
-        if ($publishStream->isMetaData()) {
-            $metaDataFrame = $publishStream->getMetaDataFrame();
-            $this->sendMetaDataFrame($metaDataFrame);
-        }
-
-        /**
-         * avc sequence send
-         */
-        if ($publishStream->isAVCSequence()) {
-            $avcFrame = $publishStream->getAVCSequenceFrame();
-            $this->sendVideoFrame($avcFrame);
-        }
-
-        /**
-         * hevc sequence send（H.265 必须先把 hvcC 发给播放端，否则解码器拿不到配置）
-         */
-        if ($publishStream->isHEVCSequence()) {
-            $hevcFrame = $publishStream->getHEVCSequenceFrame();
-            $this->sendVideoFrame($hevcFrame);
-        }
-
-
-        /**
-         * aac sequence send
-         */
-        if ($publishStream->isAACSequence()) {
-            $aacFrame = $publishStream->getAACSequenceFrame();
-            $this->sendAudioFrame($aacFrame);
-        }
+        $this->sendSequenceHeaders();
 
         //gop 发送
         if ($this->enableGop) {
@@ -105,6 +77,42 @@ trait RtmpPlayerTrait
 
         $this->isPlayerIdling = false;
         $this->isPlaying = true;
+    }
+
+    /**
+     * 重发解码配置，不重发 GOP 历史帧。
+     */
+    public function sendSequenceHeaders(): void
+    {
+        $publishStream = MediaServer::getPublishStream($this->getPlayPath());
+        if ($publishStream === null) {
+            return;
+        }
+
+        if ($publishStream->isMetaData()) {
+            $metaDataFrame = $publishStream->getMetaDataFrame();
+            if ($metaDataFrame !== null) {
+                $this->sendMetaDataFrame($metaDataFrame);
+            }
+        }
+        if ($publishStream->isAVCSequence()) {
+            $avcFrame = $publishStream->getAVCSequenceFrame();
+            if ($avcFrame !== null) {
+                $this->sendVideoFrame($avcFrame);
+            }
+        }
+        if ($publishStream->isHEVCSequence()) {
+            $hevcFrame = $publishStream->getHEVCSequenceFrame();
+            if ($hevcFrame !== null) {
+                $this->sendVideoFrame($hevcFrame);
+            }
+        }
+        if ($publishStream->isAACSequence()) {
+            $aacFrame = $publishStream->getAACSequenceFrame();
+            if ($aacFrame !== null) {
+                $this->sendAudioFrame($aacFrame);
+            }
+        }
     }
 
     /**

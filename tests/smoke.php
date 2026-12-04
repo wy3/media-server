@@ -9,8 +9,7 @@
  *  - RTMP 握手 S1/S2 的长度与回显字段
  *  - AVC SPS 的 Exp-Golomb 解析与分辨率/档次识别
  *  - 录像路径安全化与 SQLite 索引 schema 建表
- *
- * 用法：php tests/smoke.php
+ *  - 刷帧预算、慢连接状态机、共享内存环满丢帧
  */
 
 declare(strict_types=1);
@@ -19,11 +18,21 @@ require_once __DIR__ . '/../vendor/autoload.php';
 require_once __DIR__ . '/../src/functions.php';
 
 use MediaServer\MediaReader\AVCSequenceParameterSet;
+use MediaServer\MediaReader\MediaFrame;
 use MediaServer\MediaReader\VideoFrame;
+use MediaServer\PushServer\PlaySendStateTrait;
+use MediaServer\PushServer\PlayStreamInterface;
 use MediaServer\Recorder\Mp4Muxer;
 use MediaServer\Recorder\RecordIndex;
 use MediaServer\Recorder\RecorderManager;
 use MediaServer\Rtmp\RtmpHandshake;
+use MediaServer\ServerConfig;
+use MediaServer\Utils\PlayPackCache;
+use MediaServer\Utils\PlaySendState;
+use MediaServer\Utils\SharedMemoryFrameBus;
+use MediaServer\Utils\SharedMemoryFrameBusConsumer;
+use MediaServer\Utils\StreamRegistryClient;
+use Evenement\EventEmitterTrait;
 
 $passed = 0;
 $failed = 0;
@@ -146,6 +155,109 @@ $lhp = $legacy->getHEVCPacket();
 check('legacy codecId=12 被识别为 HEVC', $legacy->isHEVC() === true);
 check('legacy packetType = 0', $lhp->hevcPacketType === 0, 'got ' . $lhp->hevcPacketType);
 check('legacy 不被当作 Enhanced', $legacy->isEnhanced === false);
+
+echo "== 刷帧调度 ==\n";
+putenv('MP_POLL_BUDGET_MS=7.5');
+ServerConfig::loadFromEnv();
+check('MP_POLL_BUDGET_MS 生效', ServerConfig::$pollBudgetMs === 7.5, 'got ' . ServerConfig::$pollBudgetMs);
+putenv('MP_POLL_BUDGET_MS');
+ServerConfig::$pollBudgetMs = 4.0;
+
+$consumer = new SharedMemoryFrameBusConsumer(new StreamRegistryClient('127.0.0.1:1'), 0, 0, 0.01, false);
+$dispatchReflection = new ReflectionMethod(SharedMemoryFrameBusConsumer::class, 'dispatch');
+check('dispatch 支持 deadline 与帧数上限', count($dispatchReflection->getParameters()) === 4);
+
+echo "== 播放端发送状态 ==\n";
+check('PlaySendState 状态值', PlaySendState::RUNNING === 0 && PlaySendState::PAUSED === 1 && PlaySendState::WAIT_KEYFRAME === 2);
+
+/**
+ * 测试用播放端：记录序列头与帧，验证 WAIT_KEYFRAME 恢复时的缓存隔离。
+ */
+final class SmokePlayStream implements PlayStreamInterface
+{
+    use EventEmitterTrait;
+    use PlaySendStateTrait;
+
+    public array $frames = [];
+    public int $sequenceHeaders = 0;
+    public ?PlayPackCache $lastCache = null;
+
+    public function isPlayerIdling(): bool { return false; }
+    public function startPlay(): void {}
+    public function playClose(): void {}
+    public function getPlayPath(): string { return '/live/test'; }
+    public function isEnableAudio(): bool { return true; }
+    public function isEnableVideo(): bool { return true; }
+    public function isEnableGop(): bool { return true; }
+    public function setEnableAudio(bool $status): void {}
+    public function setEnableVideo(bool $status): void {}
+    public function setEnableGop(bool $status): void {}
+
+    public function sendSequenceHeaders(): void
+    {
+        $this->sequenceHeaders++;
+    }
+
+    public function frameSend(MediaFrame $frame, ?PlayPackCache $playPackCache = null): PlayPackCache
+    {
+        $this->frames[] = $frame;
+        $this->lastCache = $playPackCache ?? new SmokePlayPackCache();
+        return $this->lastCache;
+    }
+}
+
+/**
+ * 测试用组包载体。
+ */
+final class SmokePlayPackCache extends PlayPackCache
+{
+}
+
+$playing = new SmokePlayStream();
+$waiting = new SmokePlayStream();
+$waiting->setSendState(PlaySendState::WAIT_KEYFRAME);
+$paused = new SmokePlayStream();
+$paused->setSendState(PlaySendState::PAUSED);
+\MediaServer\MediaServer::$playerStream['/live/test'] = [
+    spl_object_id($playing) => $playing,
+    spl_object_id($waiting) => $waiting,
+    spl_object_id($paused) => $paused,
+];
+
+$keyFrame = new VideoFrame(chr(0x17) . str_repeat("\x00", 8), 0);
+\MediaServer\MediaServer::sendToPlayersByPath($keyFrame, '/live/test');
+check('RUNNING 播放端收到关键帧', count($playing->frames) === 1);
+check('PAUSED 播放端跳过帧', count($paused->frames) === 0);
+check('WAIT_KEYFRAME 收到关键帧', count($waiting->frames) === 1);
+check('WAIT_KEYFRAME 重发序列头', $waiting->sequenceHeaders === 1);
+check('WAIT_KEYFRAME 恢复 RUNNING', $waiting->sendState() === PlaySendState::RUNNING);
+check('WAIT_KEYFRAME 恢复时使用独立缓存链', $waiting->lastCache !== $playing->lastCache);
+unset(\MediaServer\MediaServer::$playerStream['/live/test']);
+
+echo "== 环满丢帧 ==\n";
+$shmPath = '/live/smoke-ring-' . bin2hex(random_bytes(4));
+$smokeArena = random_int(1, 100000);
+$bus = new SharedMemoryFrameBus($shmPath, 32, 4, true, $smokeArena, 0, 4);
+$keyPayload = str_repeat('K', 2048);
+$smallPayload = str_repeat('P', 256);
+check('I 帧写入成功', $bus->write($keyPayload, true) > 0);
+$keySeq = $bus->writeSeq();
+$lastSmallSeq = 0;
+for ($i = 0; $i < 7; $i++) {
+    $lastSmallSeq = $bus->write($smallPayload);
+}
+check('环满时 write 返回 0', ($ret = $bus->write(str_repeat('B', 384))) === 0, 'got ' . $ret);
+check('环满时 writeSeq 不推进', $bus->writeSeq() === $lastSmallSeq);
+$keyFrameData = $bus->read($keySeq);
+check('环满不覆盖 I 帧', $keyFrameData !== null && $keyFrameData['payload'] === $keyPayload);
+check('环满后当前 GOP 标记为 broken', $bus->gopBroken() === true);
+check('broken GOP 后续小帧不再写入', $bus->write(str_repeat('S', 128)) === 0);
+check('broken GOP writeSeq 不推进', $bus->writeSeq() === $lastSmallSeq);
+$recoverySeq = $bus->write(str_repeat('K2', 1024), true);
+check('下一个 I 帧恢复写入', $recoverySeq > $lastSmallSeq);
+check('下一个 I 帧清除 broken 状态', $bus->gopBroken() === false);
+check('恢复后可写普通帧', $bus->write(str_repeat('S', 128)) > $recoverySeq);
+$bus->destroy();
 
 echo "== mp4 hvc1 box ==\n";
 $hvcMoov = Mp4Muxer::moov(['codec' => 'h265', 'hvcC' => str_repeat("\x01", 64), 'width' => 1920, 'height' => 1080]);

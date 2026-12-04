@@ -31,6 +31,12 @@ class SharedMemoryFrameBusPublisher implements FrameBusInterface
     /** @var array<string, int> path => 上次告警的 GOP 起点 seq */
     private array $gopWarnedAt = [];
 
+    /** @var array<string, int> path => 当前 GOP 已丢帧数 */
+    private array $droppedFrames = [];
+
+    /** @var array<string, int> path => 上次告警的 GOP 帧数 */
+    private array $dropWarnedAt = [];
+
     /**
      * @param int $frameSlots 帧索引槽数（可容纳帧数）
      * @param int $dataKb 单个 GOP 环容量 KB
@@ -48,10 +54,14 @@ class SharedMemoryFrameBusPublisher implements FrameBusInterface
         // 每个 path 一个 slot，懒创建（arena 槽位来自 control 的 publish.req 下发）
         if (!isset($this->segments[$path])) {
             $layout = \MediaServer\MediaServer::getStreamShmLayout($path);
+            if (!isset($layout['arena'], $layout['slot'])) {
+                // 只支持 arena 模式；缺布局说明 control 还没下发，属协议错误。
+                throw new \RuntimeException("Missing arena layout for path: {$path}");
+            }
             $this->segments[$path] = new SharedMemoryFrameBus(
                 $path, $this->frameSlots, $this->dataKb, true,
-                isset($layout['arena']) ? (int)$layout['arena'] : -1,
-                isset($layout['slot']) ? (int)$layout['slot'] : -1,
+                (int)$layout['arena'],
+                (int)$layout['slot'],
                 isset($layout['slotsPerArena']) ? max(1, (int)$layout['slotsPerArena']) : 0
             );
         }
@@ -60,22 +70,46 @@ class SharedMemoryFrameBusPublisher implements FrameBusInterface
         $payload = (string)$frame;
         $isKey = $this->isKeyFrame($frame);
         $special = $this->specialFrame($frame);
+        if ($special !== 0) {
+            $this->segments[$path]->write(
+                $payload,
+                $isKey,
+                $frame->FRAME_TYPE,
+                $frame->timestamp ?? 0,
+                $special
+            );
+            return;
+        }
 
-        $this->segments[$path]->write(
-            $payload,
-            $isKey,
-            $frame->FRAME_TYPE,
-            $frame->timestamp ?? 0,
-            $special
-        );
+        $ret = $this->segments[$path]->write($payload, $isKey, $frame->FRAME_TYPE, $frame->timestamp ?? 0);
+        if ($ret === 0) {
+            if ($isKey) {
+                return;
+            }
+            $this->droppedFrames[$path] = ($this->droppedFrames[$path] ?? 0) + 1;
+            $gop = $this->gopCount[$path] ?? 0;
+            if (($this->dropWarnedAt[$path] ?? -1) !== $gop) {
+                $this->dropWarnedAt[$path] = $gop;
+                logger()->warning(
+                    'SHM ring full, GOP invalidated, waiting next keyframe: path={path} gop={gop} dropped={n}',
+                    [
+                        'gop' => $gop,
+                        'path' => $path,
+                        'n' => $this->droppedFrames[$path],
+                    ]
+                );
+            }
+            return;
+        }
 
         // GOP 完整性保障：GOP 帧数不能超过槽位数，否则会覆盖本 GOP 开头
         if ($isKey || !isset($this->gopCount[$path])) {
             $this->gopCount[$path] = 1;
+            unset($this->droppedFrames[$path]);
         } else {
             $this->gopCount[$path]++;
         }
-        $slotLimit = $this->segments[$path]->slotCount();
+        $slotLimit = $this->segments[$path]->frameSlots();
         $count = $this->gopCount[$path];
         if ($count >= $slotLimit - 4 && ($this->gopWarnedAt[$path] ?? 0) !== $this->gopCount[$path]) {
             $this->gopWarnedAt[$path] = $count;
@@ -89,7 +123,13 @@ class SharedMemoryFrameBusPublisher implements FrameBusInterface
      */
     public function notifyStreamEnd(string $path): void
     {
-        unset($this->segments[$path], $this->gopCount[$path], $this->gopWarnedAt[$path]);
+        unset(
+            $this->segments[$path],
+            $this->gopCount[$path],
+            $this->gopWarnedAt[$path],
+            $this->droppedFrames[$path],
+            $this->dropWarnedAt[$path]
+        );
     }
 
     /**

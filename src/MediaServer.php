@@ -7,13 +7,13 @@ namespace MediaServer;
 use Evenement\EventEmitter;
 use MediaServer\Admin\AdminAuth;
 use MediaServer\MediaReader\MediaFrame;
+use MediaServer\MediaReader\VideoFrame;
 use MediaServer\PushServer\PlayStreamInterface;
 use MediaServer\PushServer\PublishStreamInterface;
+use MediaServer\Utils\PlaySendState;
 use MediaServer\Rtmp\RtmpStream;
-use MediaServer\Recorder\Mp4Recorder;
 use MediaServer\Recorder\RecorderManager;
 use MediaServer\Utils\FrameBusInterface;
-use MediaServer\Utils\InProcessFrameBus;
 use MediaServer\Utils\ShmPublishStream;
 use MediaServer\Utils\SharedMemoryFrameBus;
 use MediaServer\Utils\SharedMemoryFrameBusPublisher;
@@ -22,8 +22,7 @@ use MediaServer\Utils\StreamRegistryClient;
 /**
  * 流/播放端状态核心（各进程共享的状态机）。
  *
- * 单进程模式：publish → FrameBus（InProcessFrameBus 直接扇出）
- * 多进程模式：
+ * 进程角色：
  *   ingest —— FrameBus = SharedMemoryFrameBusPublisher（写 shm）；
  *             addPublish 前由入口向 control 注册（见 RtmpInvokeHandlerTrait）
  *   play   —— hasPublishStream 走 shm 段探测（ShmPublishStream）；
@@ -38,7 +37,7 @@ class MediaServer
     static protected ?EventEmitter $eventEmitter = null;
 
     /**
-     * 帧分发总线。默认单进程实现，多进程模式由启动脚本替换。
+     * 帧分发总线（ingest 进程写 shm；其余进程不持有）。
      *
      * @var FrameBusInterface|null
      */
@@ -46,7 +45,7 @@ class MediaServer
 
     /**
      * 进程角色标记（多进程模式）。
-     * ingest=只收推流；play=只做播放；admin=只做管理后台；null=单进程。
+     * ingest=只收推流；play=只做播放；admin=只做管理后台。
      */
     static public ?string $processRole = null;
 
@@ -60,7 +59,8 @@ class MediaServer
     static public function getFrameBus(): FrameBusInterface
     {
         if (self::$frameBus === null) {
-            self::$frameBus = new InProcessFrameBus([self::class, 'sendToPlayers']);
+            // 只支持多进程：帧总线必须由 ingest 进程显式装配。
+            throw new \RuntimeException('FrameBus is not configured; enableSharedMemoryFrameBus() must be called in ingest process');
         }
         return self::$frameBus;
     }
@@ -241,7 +241,7 @@ class MediaServer
 
     /**
      * 各流的 shm 布局（control 在 publish.req 回复里下发的 arena 槽位等）。
-     * ingest 写帧、play 建 ShmPublishStream 时用于定位 slot；无条目 = 单流段模式。
+     * ingest 写帧、play 建 ShmPublishStream 时用于定位 slot；无条目表示尚未收到 control 下发。
      *
      * @var array<string, array<string, mixed>>
      */
@@ -258,7 +258,7 @@ class MediaServer
     }
 
     /**
-     * 取流的 shm 布局（无则 []，走单流段模式）。
+     * 取流的 shm 布局（无则 []）。
      *
      * @return array<string, mixed>
      */
@@ -379,19 +379,11 @@ class MediaServer
         if (isset(self::$publishStream[$path])) return true;
 
         if (self::$shmStreamDiscovery) {
+            // 只支持 arena 模式：段 key = keyForArena。
+            // 未拿到 arena 布局说明还没收到 control 下发，此时不认为流存在。
             $layout = self::getStreamShmLayout($path);
             if (isset($layout['arena'], $layout['slot'])) {
-                // arena 模式：段 key = keyForArena，不能用 keyForPath 探测
                 $key = SharedMemoryFrameBus::keyForArena((int)$layout['arena']);
-                $shm = @shmop_open($key, 'w', 0, 0);
-                if ($shm !== false) {
-                    shmop_close($shm);
-                    self::addShmPublishStream($path);
-                    return true;
-                }
-            } else {
-                // 单流段模式（v4 兼容）
-                $key = SharedMemoryFrameBus::keyForPath($path);
                 $shm = @shmop_open($key, 'w', 0, 0);
                 if ($shm !== false) {
                     shmop_close($shm);
@@ -440,12 +432,9 @@ class MediaServer
     static protected function delPlayerStream(string $path, int $objId): void
     {
         unset(self::$playerStream[$path][$objId]);
-        //一个播放设备都没有（且非多进程 play 模式）时移除帧监听
-        if (self::hasPublishStream($path) && count(self::getPlayStreams($path)) == 0
-            && !self::getFrameBus() instanceof SharedMemoryFrameBusPublisher) {
-            $p_stream = self::getPublishStream($path);
-            $p_stream->removeListener('on_frame', self::class . '::publisherOnFrame');
-            $p_stream->is_on_frame = false;
+        // play 进程：最后一个播放端离开 → 停止刷帧循环，进程回到完全空闲
+        if (self::$processRole === 'play') {
+            self::$frameBusConsumer?->playerDetached();
         }
     }
 
@@ -471,8 +460,7 @@ class MediaServer
     // ── 帧扇出 ──
 
     /**
-     * on_frame 事件入口。委托给 FrameBus，
-     * 单进程时直接扇出，多进程时写共享内存。
+     * on_frame 事件入口。委托给 FrameBus（写共享内存）。
      */
     static function publisherOnFrame(MediaFrame $frame, PublishStreamInterface $publisher): void
     {
@@ -480,24 +468,41 @@ class MediaServer
     }
 
     /**
-     * 单进程扇出：同一帧发给本进程所有播放端。
-     * 首个播放端组包，其余直接复用其结果（PlayPackCache）。
-     */
-    static public function sendToPlayers(MediaFrame $frame, PublishStreamInterface $publisher): void
-    {
-        self::sendToPlayersByPath($frame, $publisher->getPublishPath());
-    }
-
-    /**
      * 按 path 扇出（多进程 play 进程用，无需 publisher 对象）。
+     *
+     * 慢连接按 sendState 分流：PAUSED 完全跳过，WAIT_KEYFRAME 等广播关键帧
+     * 重发序列头后恢复；恢复帧不参与此前播放端建立的组包缓存链。
      */
     static public function sendToPlayersByPath(MediaFrame $frame, string $path): void
     {
+        $isKey = $frame instanceof VideoFrame
+            && $frame->frameType === VideoFrame::VIDEO_FRAME_TYPE_KEY_FRAME;
         $playPackCache = null;
+
         foreach (self::getPlayStreams($path) as $playStream) {
-            if (!$playStream->isPlayerIdling()) {
-                $playPackCache = $playStream->frameSend($frame, $playPackCache);
+            if ($playStream->isPlayerIdling()) {
+                continue;
             }
+
+            switch ($playStream->sendState()) {
+                case PlaySendState::PAUSED:
+                    continue 2;
+
+                case PlaySendState::WAIT_KEYFRAME:
+                    if (!$isKey) {
+                        continue 2;
+                    }
+                    $playStream->sendSequenceHeaders();
+                    $playStream->setSendState(PlaySendState::RUNNING);
+                    $playPackCache = $playStream->frameSend($frame, null);
+                    continue 2;
+
+                case PlaySendState::RUNNING:
+                default:
+                    break;
+            }
+
+            $playPackCache = $playStream->frameSend($frame, $playPackCache);
         }
     }
 
@@ -528,7 +533,7 @@ class MediaServer
             }
         });
 
-        if (count(self::getPlayStreams($path)) > 0 || self::getFrameBus() instanceof SharedMemoryFrameBusPublisher) {
+        if (self::getFrameBus() instanceof SharedMemoryFrameBusPublisher) {
             $stream->on('on_frame', self::class . '::publisherOnFrame');
             $stream->is_on_frame = true;
         }
@@ -544,13 +549,6 @@ class MediaServer
             self::$registryClient->send('publish.end', ['path' => $path]);
 
         });
-
-        //录像（单进程模式；多进程下录像由独立 record 进程负责）
-        if (RecorderManager::isEnabled($path)) {
-            $recorder = new Mp4Recorder($stream);
-            $stream->on('on_frame', [$recorder, 'onFrame']);
-            $stream->on('on_close', [$recorder, 'onClose']);
-        }
 
         self::addPublishStream($stream);
 
@@ -575,6 +573,11 @@ class MediaServer
 
         self::addPlayerStream($playerStream);
 
+        // play 进程：首个播放端接入 → 启动刷帧循环（0 间隔自续，无帧退避）
+        if (self::$processRole === 'play') {
+            self::$frameBusConsumer?->playerAttached();
+        }
+
         // 多进程 play 进程：向 control 订阅这路流
         // 同一进程对同一路流只订阅一次（consumer 侧另有幂等兜底）
         if (self::$processRole === 'play' && self::$frameBusConsumer !== null
@@ -587,7 +590,7 @@ class MediaServer
             });
         }
 
-        // 本地已有推流（单进程模式 / play 进程已激活该流）→ 立即开始
+        // 本地已有推流（play 进程已激活该流）→ 立即开始
         if (self::hasPublishStream($path)) {
             $playerStream->startPlay();
         }

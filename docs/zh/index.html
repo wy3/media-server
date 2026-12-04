@@ -146,7 +146,7 @@
   <section class="section" id="flow">
     <div class="wrap">
       <header class="section-head reveal">
-        <p class="kicker">协议链路</p>
+        <p class="kicker">协议流程</p>
         <h2>推流接入与播放分发</h2>
         <p class="section-sub">同一路流可被多种客户端同时拉取，也可在推流时同步录像，事后按时间段回看。</p>
       </header>
@@ -274,7 +274,7 @@
       <header class="section-head reveal">
         <p class="kicker">部署</p>
         <h2>多 worker 架构</h2>
-        <p class="section-sub">Linux / WSL 使用 Workerman 原生 worker，count + reusePort 横向扩展；Windows 仅作为开发入口。</p>
+        <p class="section-sub">Linux / WSL 使用 Workerman 原生 worker，通过 count + reusePort 增加并发处理能力；Windows 仅作为开发入口。</p>
       </header>
       <div class="arch-diagram reveal" role="img" aria-label="多 worker 媒体服务器架构：左侧多个 ingest，中间上方 control/admin、下方共享内存与 record，右侧多个 play">
         <svg viewBox="0 0 1120 430" xmlns="http://www.w3.org/2000/svg">
@@ -302,7 +302,7 @@
 
           <rect class="arch-node arch-shm" x="400" y="196" width="290" height="74" rx="13"/>
           <text class="arch-title" x="545" y="224">共享内存 FrameBus</text>
-          <text class="arch-sub" x="545" y="244">环形缓冲 / GOP / arena 槽位</text>
+          <text class="arch-sub" x="545" y="244">环形缓冲 / GOP / 多路共用槽位</text>
 
           <text class="arch-group-sub" x="545" y="305">Record workers</text>
           <rect class="arch-node" x="370" y="320" width="100" height="42" rx="10"/><text class="arch-sub" x="420" y="346">record #1</text>
@@ -395,21 +395,21 @@
           <span class="perf-num">6000</span><span class="perf-unit">路拉流</span><p>play=8，每进程 21–22% CPU，25.69 Gbps，100% 保持</p>
         </div>
         <div class="perf-card reveal">
-          <span class="perf-num">6400</span><span class="perf-unit">路推流</span><p>ingest=8，arena 共享内存，平均 CPU 60.9%，26.99 Gbps，0 错误</p>
+          <span class="perf-num">6400</span><span class="perf-unit">路推流</span><p>ingest=8，多路共用共享内存，平均 CPU 60.9%，26.99 Gbps，0 错误</p>
         </div>
         <div class="perf-card reveal">
-          <span class="perf-num">0<span class="perf-slash">/</span>0</span><span class="perf-unit">掉帧 / 错误</span><p>最新爬坡测试：6400 路推流零掉帧、零错误</p>
+          <span class="perf-num">0<span class="perf-slash">/</span>0</span><span class="perf-unit">掉帧 / 错误</span><p>6400 路推流，零掉帧、零错误</p>
         </div>
         <div class="perf-card reveal">
           <span class="perf-num">36 KB</span>
           <span class="perf-unit">每连接</span>
-          <p>最新拉流数据：6000 路，100% 保持</p>
+          <p>6000 路拉流，100% 保持</p>
         </div>
       </div>
 
       <div class="table-wrap reveal">
         <table class="perf-table">
-          <caption>最新性能数据（WSL2，Workerman 原生多进程）</caption><thead><tr><th>方向</th><th>进程数</th><th>流数</th><th>CPU</th><th>吞吐</th><th>结果</th></tr></thead><tbody><tr><td>推流</td><td>ingest=8</td><td>6400</td><td>60.9%</td><td>26.99 Gbps</td><td>0 掉帧 / 0 错误</td></tr><tr><td>拉流</td><td>play=8</td><td>6000</td><td>21–22% / 进程</td><td>25.69 Gbps</td><td>100% 保持</td></tr></tbody></table>
+          <caption>性能数据（WSL2，Workerman 原生多进程）</caption><thead><tr><th>方向</th><th>进程数</th><th>流数</th><th>CPU</th><th>吞吐</th><th>结果</th></tr></thead><tbody><tr><td>推流</td><td>ingest=8</td><td>6400</td><td>60.9%</td><td>26.99 Gbps</td><td>0 掉帧 / 0 错误</td></tr><tr><td>拉流</td><td>play=8</td><td>6000</td><td>21–22% / 进程</td><td>25.69 Gbps</td><td>100% 保持</td></tr></tbody></table>
       </div>
 
     </div>
@@ -486,7 +486,8 @@
         <a class="link-arrow" href="https://github.com/wy3/media-server/blob/main/README_ZH.md#已知限制" target="_blank" rel="noopener">查看完整限制列表</a>
       </div>
       <ul class="limit-list reveal">
-        <li>多 worker 部署需要 ext-shmop</li>
+        <li>多 worker 部署需要 ext-shmop；共享内存段由多路流共同使用</li>
+        <li>H.265 推流在 FFmpeg 6.x 下走 legacy FLV codecId=12 即可；Enhanced RTMP hvc1 需要 FFmpeg 7.x</li>
         <li>仅支持 H.264 / H.265 + AAC 编码流</li>
         <li>浏览器播放 H.265 依赖系统 HEVC 解码能力</li>
         <li>生产环境请修改默认账号密码并置于反向代理访问控制之后</li>

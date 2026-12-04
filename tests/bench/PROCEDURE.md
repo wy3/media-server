@@ -3,7 +3,7 @@
 本文是 media-server 压测的完整操作流程：环境准备 → 执行 → 指标口径 → 常见问题。
 
 > 所有压测都在 **WSL2（Ubuntu 24.04）** 内执行：
-> - **推流**：Linux ffmpeg `-f tee -use_fifo 1`（每进程 400 路）
+> - **推流**：Linux ffmpeg `-f tee -use_fifo 1`（建议每进程 150 路）
 > - **拉流**：srs-bench `sb_rtmp_load`（协程，单进程 5000 并发）
 >
 > 服务端和客户端都在 WSL 内，走 `127.0.0.1`，不受 Windows 命令行
@@ -81,15 +81,19 @@ ps aux --sort=-%cpu | head -10
 ```bash
 cd /mnt/f/work-data/media-server
 
-# ingest=8，每个 ffmpeg 400 路，爬坡到饱和（max 8000）
-MP_CPU_AFFINITY=1 bash tests/bench/ramp_push_linux.sh 8 400 8000 400
+# ingest=8，每个 ffmpeg 150 路，爬坡到 6400
+# 说明：150 路/ffmpeg 是 2026-12-03 重新校准后的客户端口径；
+#       400 路/ffmpeg 会把 admin 单路码率拖低到约 3.2Mbps（p50），
+#       150 路时稳态 p50 接近样本理论码率 4.16Mbps。
+MP_CPU_AFFINITY=1 bash tests/bench/ramp_push_linux.sh 8 150 6400 400
 ```
 
 脚本流程：投递一批 → 等实际注册数达标 → 固定 5s 窗口采样 CPU →
 平均 CPU 连续 ≥80% 维持 30s 判定饱和 → 停止加压 → 稳态 40s（同时测吞吐）。
 
-**关键**：每个 ffmpeg 进程 400 路最佳。推到 800 路时 `use_fifo` 创建的
-FIFO 线程过多，客户端调度成为瓶颈（吞吐只有 67-83%）。
+**关键**：每个 ffmpeg 进程建议 **150 路**。1600 路时每进程 400 路会让
+admin 单路 p50 掉到约 3.2Mbps；降到 150 路时稳态 p50 接近 3.9Mbps，
+更接近样本理论码率。800 路/进程更差（吞吐只有 67-83%）。
 
 ### 2.2 拉流容量（play 进程数扫描）
 
@@ -254,13 +258,13 @@ WSL 默认 `ulimit -n 1024`。压测脚本启动前已 `ulimit -n 65536`。
 # 0. 前置检查
 php -m | grep -E 'event|sockets|shmop'
 
-# 1. 推流（ingest=8，每 ffmpeg 400 路）
+# 1. 推流（ingest=8，每 ffmpeg 150 路；旧 400 路口径仅作历史参考）
 cd /mnt/f/work-data/media-server
-MP_CPU_AFFINITY=1 bash tests/bench/ramp_push_linux.sh 8 400 8000 400
+MP_CPU_AFFINITY=1 bash tests/bench/ramp_push_linux.sh 8 150 6400 400
 
 # 2. 拉流（play=8，固定 6000 路）
 bash tests/bench/hold_pull.sh 8 6000 60 2
 
 # 3. 不绑核对照（去掉 MP_CPU_AFFINITY）
-bash tests/bench/ramp_push_linux.sh 8 400 8000 400
+bash tests/bench/ramp_push_linux.sh 8 150 6400 400
 ```

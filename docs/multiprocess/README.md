@@ -10,6 +10,8 @@
 | [02-shared-memory.md](./02-shared-memory.md) | 共享内存数据面与段布局 |
 | [03-ipc-and-state.md](./03-ipc-and-state.md) | 控制面协议与共享状态 |
 | [06-registry-protocol.md](./06-registry-protocol.md) | 流注册表协议 |
+| [07-play-scheduling-design.md](./07-play-scheduling-design.md) | 刷帧调度与慢连接治理（**已实现**） |
+| [08-ring-overflow-policy.md](./08-ring-overflow-policy.md) | 共享内存环满策略（**已实现**） |
 
 ## 启动入口
 
@@ -31,7 +33,7 @@ Windows 入口仅用于本地开发与联调；生产部署请使用 Linux / WSL
 | 录像 | `recordCount` 个独立进程，无监听端口 |
 | 注册中心 | 端口 **18090**，单实例 control |
 | 管理后台 | 端口 **18099**，admin 进程提供静态页面、管理 API 与录像回放 |
-| 帧跨进程 | 共享内存帧总线；play/record 以 50ms 周期刷帧 |
+| 帧跨进程 | 共享内存帧总线；play/record 自适应刷帧（有帧 0 间隔 / 无帧退避 10ms），play 由播放端驱动启停 |
 | 流注册与统计 | control 注册表；ingest 上报流详情，admin 查询聚合结果 |
 | 跨机器扩展 | 不支持 |
 
@@ -45,7 +47,7 @@ Windows 入口仅用于本地开发与联调；生产部署请使用 Linux / WSL
 | 推流 | ingest=8 | **6400 路** | 稳态平均 **60.9%** | **26.99 Gbps** | 0 断连 / 0 错误 |
 | 拉流 | play=8 | **6000 路** | 21–22% / 进程 | **25.69 Gbps** | 100% 保持 |
 
-推流侧通过 `MP_SHM_SLOTS_PER_ARENA=64` 启用 arena 多流共段，避免 `kernel.shmmni=4096` 限制。
+推流侧通过 `MP_SHM_SLOTS_PER_ARENA=64` 设置每段容纳 64 路流，多路流共用一个共享内存段。
 验证脚本：`tests/smoke.php`（53 项）、`verify_rtmp_chunk_parse.php`（41 项）、`verify_shm_arena.php`（18 项）全部通过；300 路推拉流全量解码 0 错误。
 
 ## 依赖

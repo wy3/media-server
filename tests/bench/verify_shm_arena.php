@@ -8,7 +8,6 @@ declare(strict_types=1);
  * 覆盖：
  *  - 多流写同一 arena 段不同 slot，各自读写互不串扰
  *  - slot 段头路径校验（validate 防错位）
- *  - v4 单流段模式回归（arenaIndex=-1 行为不变）
  *  - 序列头槽隔离（meta/avc/aac/hevc 各流独立）
  *  - GOP 环覆盖语义（新 I 帧归零重写）在 slot 模式下仍成立
  *
@@ -99,23 +98,22 @@ $latest = $b->read($b->writeSeq());
 check('GOP 覆盖后最新帧可读', $latest !== null && $latest['payload'] === str_repeat('v', 3000));
 check('lastKeySeq 指向 GOP 起点', $b->lastKeySeq() === $keySeq);
 
-//--------------------------------------------------
-echo "-- 5. v4 单流段模式回归 --\n";
-$c = new SharedMemoryFrameBus('/live/c1', 100, 128, true);
-$c->write(str_repeat('C', 800), true, 1, 0);
-$fc = $c->read($c->writeSeq());
-check('单流段写入读回正常', $fc !== null && $fc['payload'] === str_repeat('C', 800));
-check('单流段 validate 通过', $c->validate());
+// 环满后 GOP 失效，后续小帧必须等待下一个关键帧
+$d = new SharedMemoryFrameBus('/live/d1', 8, 4, true, $arena, 3, $per);
+$d->write(str_repeat('K', 2048), true, 1, 400);
+for ($i = 0; $i < 7; $i++) {
+    $d->write(str_repeat('P', 256), false, 1, 401 + $i);
+}
+$d->write(str_repeat('BIG', 384), false, 1, 410);
+check('arena slot 环满后 GOP broken', $d->gopBroken() === true);
+$brokenSeq = $d->writeSeq();
+check('arena slot broken GOP 小帧不写入', $d->write(str_repeat('S', 128), false, 1, 403) === 0);
+check('arena slot broken GOP writeSeq 不推进', $d->writeSeq() === $brokenSeq);
+$d->write(str_repeat('K2', 1024), true, 1, 404);
+check('arena slot 新关键帧清除 broken', $d->gopBroken() === false);
 
-// 单流段 destroy 才真正删段（arena 模式不能删段）
-$keyC = SharedMemoryFrameBus::keyForPath('/live/c1');
-$c->destroy();
-$probe = @shmop_open($keyC, 'w', 0, 0);
-check('单流段 destroy 后段已删除', $probe === false);
-if ($probe !== false) shmop_delete($probe);
-
 //--------------------------------------------------
-echo "-- 6. arena 段共享：段数=1 而不是 2 --\n";
+echo "-- 5. arena 段共享：段数=1 而不是 2 --\n";
 $keyArena = SharedMemoryFrameBus::keyForArena($arena);
 $probeA = @shmop_open($keyArena, 'w', 0, 0);
 check('arena 段存在', $probeA !== false);

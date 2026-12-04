@@ -53,7 +53,7 @@ $t1 = hrtime(true);
 printf("shmop_read(8B) ×%d: %.1f ms  (%.2f µs/帧)\n", $N, ($t1 - $t0) / 1e6, ($t1 - $t0) / 1e3 / $N);
 
 // 4. pack 头 + 写帧索引 + 写 payload + 更新段头（完整 write() 模拟）
-$bus = new SharedMemoryFrameBus('/live/bench_' . getmypid(), 200, 2048, true);
+$bus = new SharedMemoryFrameBus('/live/bench_' . getmypid(), 200, 2048, true, random_int(1, 100000), 0, 4);
 $t0 = hrtime(true);
 for ($i = 1; $i <= $N; $i++) {
     $bus->write($payload, $i % 60 === 1, 1, $i * 33);
