@@ -47,7 +47,7 @@ Windows 入口仅用于本地开发与联调；生产部署请使用 Linux / WSL
 | 推流 | ingest=8 | **6400 路** | 稳态平均 **60.9%** | **26.99 Gbps** | 0 断连 / 0 错误 |
 | 拉流 | play=8 | **6000 路** | 21–22% / 进程 | **25.69 Gbps** | 100% 保持 |
 
-推流侧通过 `MP_SHM_SLOTS_PER_ARENA=64` 启用 arena 多流共段，避免 `kernel.shmmni=4096` 限制。
+推流侧通过 `MP_SHM_SLOTS_PER_ARENA=64` 设置每段容纳 64 路流，多路流共用一个共享内存段。
 验证脚本：`tests/smoke.php`（53 项）、`verify_rtmp_chunk_parse.php`（41 项）、`verify_shm_arena.php`（18 项）全部通过；300 路推拉流全量解码 0 错误。
 
 ## 依赖

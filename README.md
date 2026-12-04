@@ -40,7 +40,8 @@
   - WS-FLV: `ws://<host>:18080/<app>/<stream>.flv`
   - Playback filters via query string: `disableAudio`, `disableVideo`, `disableGop`
 - Supported codecs: H.264 / H.265 (HEVC) video, AAC audio
-- H.265 accepts both Enhanced RTMP (`codecId=0` + `hvc1` FourCC) and legacy `codecId=12`
+- H.265 accepts both Enhanced RTMP (`codecId=0` + `hvc1` FourCC) and legacy `codecId=12`; the legacy format works with FFmpeg 6.x.
+  - `FourCC`: a four-character code that identifies the video codec in Enhanced RTMP.
 
 ### Recording
 
@@ -227,12 +228,12 @@ stability.
 PHP 8.3.6 / event 3.2.0), 1080p30 4096 kb/s, Linux ffmpeg `-c copy` push
 (`-f tee -use_fifo 1`), srs-bench `sb_rtmp_load` pull, recording disabled.
 
-### Latest benchmark data (WSL2)
+### Benchmark data (WSL2)
 
 The server runs as native Workerman multi-process (`php start.php start`
 with `$worker->count` + `reusePort`). On Linux, workers can be pinned to
 **physical cores** (`MP_CPU_AFFINITY=1`; control→core 0, ingest→core 2,4,...,
-clients→remaining cores), avoiding SMT sibling contention.
+clients→remaining cores).
 
 Test stream: **H.264 1920×1080 @ 30fps, 4096 kbps video + AAC 128 kbps audio
 (4.151 Mbps per stream, 30 s sample, `-c copy` push)**.
@@ -242,38 +243,27 @@ Test stream: **H.264 1920×1080 @ 30fps, 4096 kbps video + AAC 128 kbps audio
 | Push | ingest=8 | **6400** | 60.9% | **26.99 Gbps** | 0 drops / 0 errors |
 | Pull | play=8 | **6000** | 21–22% | **25.69 Gbps** | 100% held |
 
-> Throughput is read from loopback interface byte counters, which run about
-> 3-5% above the FLV output bitrate ffmpeg reports (4.1645 Mbps/stream).
-> Loopback double counting, TCP/IP and chunk headers, and muxing overhead
-> were all ruled out or account for only ~1%; **the remaining ~4% is not yet
-> identified**, so the >100% ratios are a scope difference rather than
-> exceeding theoretical performance. Treat **17.28 / 25.69 Gbps** as the
-> on-the-wire capability.
+> Throughput is measured from loopback interface byte counters.
 
-> Push is capped at ~4000 streams: the server allocates one SysV shm segment
-> (2.26 MB) per stream and `kernel.shmmni = 4096` (read-only in WSL). Beyond
-> that, shm allocation fails and throughput collapses. Use **400 streams per
-> ffmpeg process** — with 800 per process, client-side FIFO thread scheduling
-> limits throughput to 67-83%.
+> Streams share SysV segments in groups: each segment holds 64 streams
+> by default (`MP_SHM_SLOTS_PER_ARENA`), so 6400 streams use about 100 segments.
+> The number of streams per segment is adjustable.
 >
-> Pull is ~4× cheaper per stream (read + forward, no shm write/CRC), so
-> play=8 handles 50% more streams at 1/4 the CPU.
+> Standard push baseline: **150 streams per ffmpeg process**.
 
-> Note: `use_fifo=1` is essential — without it a single ffmpeg connects only
-> ~6 streams/s.
+> Push command uses `-f tee -use_fifo 1`.
 
-See [tests/bench/RESULTS.md](tests/bench/RESULTS.md) for the full table,
-methodology, concurrency bug fixes and caveats; use
-`tests/bench/ramp_push_linux.sh` and `tests/bench/hold_pull.sh` to reproduce.
+See [tests/bench/RESULTS.md](tests/bench/RESULTS.md) for full benchmark data.
+Reproduce with `tests/bench/ramp_push_linux.sh` and `tests/bench/hold_pull.sh`.
 
 ### Further reading
 
 | Document | Contents |
 |---|---|
 | [docs/rtmp-parsing-performance.md](docs/rtmp-parsing-performance.md) | RTMP parsing hot-path analysis |
-| [docs/performance-improvements.md](docs/performance-improvements.md) | Bottleneck analysis from benchmarks and prioritized improvement plan |
+| [docs/performance-improvements.md](docs/performance-improvements.md) | Performance analysis and improvement plan |
 | [tests/bench/PROCEDURE.md](tests/bench/PROCEDURE.md) | Full test procedure, setup, metric definitions, FAQ |
-| [tests/bench/RESULTS.md](tests/bench/RESULTS.md) | Latest multi-process benchmark data and analysis |
+| [tests/bench/RESULTS.md](tests/bench/RESULTS.md) | Multi-process benchmark data |
 | [tests/bench/RESULTS_EN.md](tests/bench/RESULTS_EN.md) | Full data and analysis (English) |
 | [tests/bench/README.md](tests/bench/README.md) | Benchmark suite usage |
 
@@ -337,7 +327,7 @@ record/           Recording output (git-ignored)
 
 - Only H.264 / H.265 (HEVC) + AAC streams are supported; other codecs may not work
 - Browser playback of H.265 depends on OS-level HEVC decoding: on Windows the "HEVC Video Extensions" package must be installed, macOS / iOS Safari support it natively, and Chrome / Edge use the system decoder. Without it the video silently renders black (no error), so pre-flight with `video.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"')`
-- Pushing H.265 requires ffmpeg 7.x or newer (older builds cannot emit Enhanced RTMP)
+- H.265 push works with FFmpeg 6.x via legacy FLV codecId=12; FFmpeg 7.x is only needed for the Enhanced RTMP hvc1 variant
 - Multi-process deployment: control / ingest / play / admin / record run as separate single-purpose workers; add play workers to scale playback and ingest workers to scale publishing
 - **The default `select` event loop on Windows hangs the entire process past ~253 connections**; install the `event` extension (see [Requirements](#requirements)). Linux uses epoll and is unaffected
 

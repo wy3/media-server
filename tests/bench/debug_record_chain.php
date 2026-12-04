@@ -74,8 +74,9 @@ $frames[] = new VideoFrame("\x17\x01\x00\x00\x00" . str_repeat('K', 2000), 1000)
 // 音频
 $frames[] = new AudioFrame("\xAF\x01" . str_repeat('A', 400), 1000);
 
-$shmKey = \MediaServer\Utils\SharedMemoryFrameBus::keyForPath($path);
-$seg = new \MediaServer\Utils\SharedMemoryFrameBus($path, 64, 262144, true);
+$arena = random_int(1, 100000);
+$shmKey = \MediaServer\Utils\SharedMemoryFrameBus::keyForArena($arena);
+$seg = new \MediaServer\Utils\SharedMemoryFrameBus($path, 64, 262144, true, $arena, 0, 4);
 
 foreach ($frames as $frame) {
     $payload = (string)$frame;

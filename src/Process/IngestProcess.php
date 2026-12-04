@@ -27,8 +27,8 @@ final class IngestProcess
             bind_worker_cpu($w->id ?? 0, 1);  // ingest 从物理核心 1 开始（core 0 留给 control）
             // 静态状态必须在 fork 后的子进程里初始化，否则被其他 Worker 的 run() 覆盖
             MediaServer::enableSharedMemoryFrameBus(
-                (int)(getenv('MP_SHM_FRAMESLOTS') ?: 0),
-                (int)(getenv('MP_SHM_DATAKB') ?: 0)
+                \MediaServer\ServerConfig::$shmFrameSlots,
+                \MediaServer\ServerConfig::$shmDataKb
             );
             MediaServer::enableIngestRole();
             MediaServer::setRegistryClient(new StreamRegistryClient($registryAddr, 'ingest'));

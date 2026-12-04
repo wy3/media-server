@@ -166,7 +166,7 @@
           <div class="flow-node flow-core">
             <span class="flow-tag">Multi-worker event loop</span>
             <strong>media-server</strong>
-            <p>FLV parsing · GOP cache · fan-out · muxing</p>
+            <p>FLV parsing · GOP cache · frame distribution · muxing</p>
           </div>
         </div>
         <div class="flow-arrow" aria-hidden="true">
@@ -301,7 +301,7 @@
 
           <rect class="arch-node arch-shm" x="400" y="196" width="290" height="74" rx="13"/>
           <text class="arch-title" x="545" y="224">Shared Memory FrameBus</text>
-          <text class="arch-sub" x="545" y="244">ring buffer / GOP / arena slots</text>
+          <text class="arch-sub" x="545" y="244">ring buffer / GOP / grouped streams</text>
 
           <text class="arch-group-sub" x="545" y="305">Record workers</text>
           <rect class="arch-node" x="370" y="320" width="100" height="42" rx="10"/><text class="arch-sub" x="420" y="346">record #1</text>
@@ -394,21 +394,21 @@
           <span class="perf-num">6000</span><span class="perf-unit">pull streams</span><p>play=8, 21–22% CPU per process, 25.69 Gbps, 100% held</p>
         </div>
         <div class="perf-card reveal">
-          <span class="perf-num">6400</span><span class="perf-unit">push streams</span><p>ingest=8, arena shm, 60.9% average CPU, 26.99 Gbps, 0 errors</p>
+          <span class="perf-num">6400</span><span class="perf-unit">push streams</span><p>ingest=8, grouped shared memory, 60.9% average CPU, 26.99 Gbps, 0 errors</p>
         </div>
         <div class="perf-card reveal">
-          <span class="perf-num">0<span class="perf-slash">/</span>0</span><span class="perf-unit">drops / errors</span><p>Latest ramp test: 6400 push streams with zero drops and zero errors</p>
+          <span class="perf-num">0<span class="perf-slash">/</span>0</span><span class="perf-unit">drops / errors</span><p>6400 push streams, zero drops and zero errors</p>
         </div>
         <div class="perf-card reveal">
           <span class="perf-num">36 KB</span>
           <span class="perf-unit">per connection</span>
-          <p>Latest pull benchmark: 6000 streams, 100% held</p>
+          <p>6000 pull streams, 100% held</p>
         </div>
       </div>
 
       <div class="table-wrap reveal">
         <table class="perf-table">
-          <caption>Latest benchmark data (WSL2, Workerman native multi-process)</caption><thead><tr><th>Direction</th><th>Workers</th><th>Streams</th><th>CPU</th><th>Throughput</th><th>Result</th></tr></thead><tbody><tr><td>Push</td><td>ingest=8</td><td>6400</td><td>60.9%</td><td>26.99 Gbps</td><td>0 drops / 0 errors</td></tr><tr><td>Pull</td><td>play=8</td><td>6000</td><td>21–22% / process</td><td>25.69 Gbps</td><td>100% held</td></tr></tbody></table>
+          <caption>Benchmark data (WSL2, Workerman native multi-process)</caption><thead><tr><th>Direction</th><th>Workers</th><th>Streams</th><th>CPU</th><th>Throughput</th><th>Result</th></tr></thead><tbody><tr><td>Push</td><td>ingest=8</td><td>6400</td><td>60.9%</td><td>26.99 Gbps</td><td>0 drops / 0 errors</td></tr><tr><td>Pull</td><td>play=8</td><td>6000</td><td>21–22% / process</td><td>25.69 Gbps</td><td>100% held</td></tr></tbody></table>
       </div>
 
     </div>
@@ -485,7 +485,8 @@
         <a class="link-arrow" href="https://github.com/wy3/media-server/blob/main/README.md#known-limitations" target="_blank" rel="noopener">See the full list of limitations</a>
       </div>
       <ul class="limit-list reveal">
-        <li>Multi-worker deployment requires ext-shmop</li>
+        <li>Multi-worker deployment requires ext-shmop; shared-memory segments are shared by multiple streams</li>
+        <li>H.265 push works with FFmpeg 6.x via legacy FLV codecId=12; Enhanced RTMP hvc1 needs FFmpeg 7.x</li>
         <li>Only H.264 / H.265 video with AAC audio</li>
         <li>In-browser H.265 playback depends on OS-level HEVC decoding</li>
         <li>Change the default credentials and put the console behind proxy access control in production</li>

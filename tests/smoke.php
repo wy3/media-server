@@ -236,7 +236,8 @@ unset(\MediaServer\MediaServer::$playerStream['/live/test']);
 
 echo "== 环满丢帧 ==\n";
 $shmPath = '/live/smoke-ring-' . bin2hex(random_bytes(4));
-$bus = new SharedMemoryFrameBus($shmPath, 32, 4, true);
+$smokeArena = random_int(1, 100000);
+$bus = new SharedMemoryFrameBus($shmPath, 32, 4, true, $smokeArena, 0, 4);
 $keyPayload = str_repeat('K', 2048);
 $smallPayload = str_repeat('P', 256);
 check('I 帧写入成功', $bus->write($keyPayload, true) > 0);
@@ -249,7 +250,13 @@ check('环满时 write 返回 0', ($ret = $bus->write(str_repeat('B', 384))) ===
 check('环满时 writeSeq 不推进', $bus->writeSeq() === $lastSmallSeq);
 $keyFrameData = $bus->read($keySeq);
 check('环满不覆盖 I 帧', $keyFrameData !== null && $keyFrameData['payload'] === $keyPayload);
-check('后续较小帧空间足够仍可写入', $bus->write(str_repeat('S', 128)) > $lastSmallSeq);
+check('环满后当前 GOP 标记为 broken', $bus->gopBroken() === true);
+check('broken GOP 后续小帧不再写入', $bus->write(str_repeat('S', 128)) === 0);
+check('broken GOP writeSeq 不推进', $bus->writeSeq() === $lastSmallSeq);
+$recoverySeq = $bus->write(str_repeat('K2', 1024), true);
+check('下一个 I 帧恢复写入', $recoverySeq > $lastSmallSeq);
+check('下一个 I 帧清除 broken 状态', $bus->gopBroken() === false);
+check('恢复后可写普通帧', $bus->write(str_repeat('S', 128)) > $recoverySeq);
 $bus->destroy();
 
 echo "== mp4 hvc1 box ==\n";

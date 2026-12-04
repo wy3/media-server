@@ -46,29 +46,24 @@ class StreamRegistryControl
      */
     private static array $arenas = [];
 
-    /** 每段槽数（环境变量 MP_SHM_SLOTS_PER_ARENA，0 = 关闭 arena 用单流段） */
-    private static ?int $slotsPerArena = null;
-
     private static function slotsPerArena(): int
     {
-        if (self::$slotsPerArena === null) {
-            self::$slotsPerArena = max(0, (int)(getenv('MP_SHM_SLOTS_PER_ARENA') ?: 0));
-        }
-        return self::$slotsPerArena;
+        // arena 是唯一支持的共享内存布局，不提供关闭开关；
+        // 槽数只能通过 MP_SHM_SLOTS_PER_ARENA 调容量。
+        return max(1, \MediaServer\ServerConfig::$shmSlotsPerArena);
     }
 
     /**
-     * 从 arena 池分配一个槽位。返回 null = 关闭 arena 模式（走单流段）。
+     * 从 arena 池分配一个槽位。
      *
      * 分配策略：优先复用同段内已释放的槽（减少段数），否则在末段追加，
      * 末段满了才开新段。
      *
-     * @return array{arena:int, slot:int}|null
+     * @return array{arena:int, slot:int}
      */
-    private static function allocSlot(): ?array
+    private static function allocSlot(): array
     {
         $per = self::slotsPerArena();
-        if ($per <= 0) return null;
 
         foreach (self::$arenas as $arena => &$info) {
             for ($i = 0; $i < $info['size']; $i++) {
@@ -219,12 +214,10 @@ class StreamRegistryControl
                     $shm['slotsPerArena'] = $existing['shm']['slotsPerArena'] ?? self::slotsPerArena();
                 } else {
                     $loc = self::allocSlot();
-                    if ($loc !== null) {
-                        $shm['arena'] = $loc['arena'];
-                        $shm['slot'] = $loc['slot'];
-                        $shm['slotsPerArena'] = self::slotsPerArena();
-                        self::$arenas[$loc['arena']]['slots'][$loc['slot']] = $path;
-                    }
+                    $shm['arena'] = $loc['arena'];
+                    $shm['slot'] = $loc['slot'];
+                    $shm['slotsPerArena'] = self::slotsPerArena();
+                    self::$arenas[$loc['arena']]['slots'][$loc['slot']] = $path;
                 }
                 self::$streams[$path] = ['pid' => $pid, 'ts' => microtime(true), 'shm' => $shm];
                 self::$conns[$connId]['pid'] = $pid;

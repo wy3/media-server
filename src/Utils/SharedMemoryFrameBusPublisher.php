@@ -54,10 +54,14 @@ class SharedMemoryFrameBusPublisher implements FrameBusInterface
         // 每个 path 一个 slot，懒创建（arena 槽位来自 control 的 publish.req 下发）
         if (!isset($this->segments[$path])) {
             $layout = \MediaServer\MediaServer::getStreamShmLayout($path);
+            if (!isset($layout['arena'], $layout['slot'])) {
+                // 只支持 arena 模式；缺布局说明 control 还没下发，属协议错误。
+                throw new \RuntimeException("Missing arena layout for path: {$path}");
+            }
             $this->segments[$path] = new SharedMemoryFrameBus(
                 $path, $this->frameSlots, $this->dataKb, true,
-                isset($layout['arena']) ? (int)$layout['arena'] : -1,
-                isset($layout['slot']) ? (int)$layout['slot'] : -1,
+                (int)$layout['arena'],
+                (int)$layout['slot'],
                 isset($layout['slotsPerArena']) ? max(1, (int)$layout['slotsPerArena']) : 0
             );
         }
@@ -79,12 +83,15 @@ class SharedMemoryFrameBusPublisher implements FrameBusInterface
 
         $ret = $this->segments[$path]->write($payload, $isKey, $frame->FRAME_TYPE, $frame->timestamp ?? 0);
         if ($ret === 0) {
+            if ($isKey) {
+                return;
+            }
             $this->droppedFrames[$path] = ($this->droppedFrames[$path] ?? 0) + 1;
             $gop = $this->gopCount[$path] ?? 0;
             if (($this->dropWarnedAt[$path] ?? -1) !== $gop) {
                 $this->dropWarnedAt[$path] = $gop;
                 logger()->warning(
-                    'SHM ring full, dropping frames in GOP {gop}: path={path} dropped={n}',
+                    'SHM ring full, GOP invalidated, waiting next keyframe: path={path} gop={gop} dropped={n}',
                     [
                         'gop' => $gop,
                         'path' => $path,
@@ -102,7 +109,7 @@ class SharedMemoryFrameBusPublisher implements FrameBusInterface
         } else {
             $this->gopCount[$path]++;
         }
-        $slotLimit = $this->segments[$path]->slotCount();
+        $slotLimit = $this->segments[$path]->frameSlots();
         $count = $this->gopCount[$path];
         if ($count >= $slotLimit - 4 && ($this->gopWarnedAt[$path] ?? 0) !== $this->gopCount[$path]) {
             $this->gopWarnedAt[$path] = $count;

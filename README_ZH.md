@@ -40,7 +40,7 @@
   - WS-FLV：`ws://<host>:18080/<app>/<stream>.flv`
   - 支持查询参数过滤：`disableAudio`、`disableVideo`、`disableGop`
 - 编解码支持：H.264 / H.265（HEVC）视频、AAC 音频
-- H.265 支持 Enhanced RTMP（`codecId=0` + `hvc1` FourCC）与旧版 `codecId=12` 两种封装
+- H.265 支持 Enhanced RTMP（`codecId=0` + `hvc1` FourCC）与旧版 `codecId=12` 两种封装。FourCC 是 Enhanced RTMP 中标识视频编码的四字符代码。
 
 ### 录像
 
@@ -69,7 +69,7 @@
 
 ### E2E 测试
 
-- 数据驱动用例集，覆盖 推流 → 录像 → 回放 → 解码校验 全链路
+- 数据驱动用例集，覆盖 推流 → 录像 → 回放 → 解码校验 的完整流程
 
 ## 环境要求
 
@@ -217,20 +217,18 @@ X-Auth-Token: <token>
 ## 性能基准
 
 服务按功能拆分为多个单用途进程（control / ingest / play / admin，录像可选），
-通过增加 play 或 ingest 进程横向扩展。压测采用自动爬坡：投递一批 → 等待
-实际注册完成 → 固定窗口采样 CPU → 平均 CPU 连续 ≥80% 维持 30 秒判定饱和
-→ 保持 40 秒做稳定性考核。
+通过增加 play 或 ingest 进程提升并发能力。
 
 **测试条件**：AMD Ryzen 9 9900X（12C/24T）、WSL2（Ubuntu 24.04 /
 PHP 8.3.6 / event 3.2.0）、1080p30 4096 kb/s、Linux ffmpeg `-c copy` 推流
 （`-f tee -use_fifo 1`）、srs-bench `sb_rtmp_load` 拉流、录像关闭。
 
-### 最新性能数据（WSL2）
+### 性能数据（WSL2）
 
 服务使用 Workerman 原生多进程（`php start.php start`，
 `$worker->count` + `reusePort` 共享端口）。Linux 下可将 worker 绑定到
 **物理核心**（`MP_CPU_AFFINITY=1`；control→core 0，ingest→core 2,4,...，
-客户端→剩余核心），避免超线程兄弟争抢。
+客户端→剩余核心）。
 
 测试流规格：**H.264 1920×1080 @ 30fps，视频 4096 kbps + 音频 AAC 128 kbps
 （单路 4.151 Mbps，30 秒样本，`-c copy` 推流）**。
@@ -240,22 +238,15 @@ PHP 8.3.6 / event 3.2.0）、1080p30 4096 kb/s、Linux ffmpeg `-c copy` 推流
 | 推流 | ingest=8 | **6400** | 60.9% | **26.99 Gbps** | 0 断连 / 0 错误 |
 | 拉流 | play=8 | **6000** | 21–22% | **25.69 Gbps** | 100% 保持 |
 
-> 吞吐读的是回环接口字节计数，比 ffmpeg 自报的 FLV 输出码率
-> （4.1645 Mbps/路）高约 3-5%。已排除回环双计、TCP/IP 头、chunk 头
-> 与 muxing overhead（合计仅约 1%）；**剩余约 4% 未完全定位**，
-> 所以 >100% 是口径差异而非超过理论性能。应以
-> **17.28 / 25.69 Gbps**（含全部线上开销）作为真实能力值。
+> 吞吐由回环接口字节计数统计。
 
-> 推流最新结果通过 `MP_SHM_SLOTS_PER_ARENA=64` 启用 arena 多流共段，shm 段数从 4000 降到 100，绕开 `kernel.shmmni=4096` 限制；平均 CPU 60.9%，断连与错误均为 0。
+> 共享内存采用多流共段：每段默认 64 路（`MP_SHM_SLOTS_PER_ARENA` 可调整），6400 路约 100 个共享内存段。
 >
-> 拉流单路成本仍明显低于推流，play=8 在 6000 路下每进程仅 21–22% CPU。
+> 拉流：play=8，6000 路保持率 100%。
 
-拉流容量用 srs-bench `sb_rtmp_load`（WSL 协程客户端）验证：
-8 进程 × 6000 路，保持率 100%。
+推流命令使用 `-f tee -use_fifo 1`。
 
-> 注意：`use_fifo=1` 是关键——不加时单进程建连仅约 6 路/秒。
-
-完整数据与测试方法见
+完整数据见
 [tests/bench/RESULTS.md](tests/bench/RESULTS.md)，
 用 `tests/bench/ramp_push_linux.sh` 与 `tests/bench/hold_pull.sh` 复现。
 
@@ -265,7 +256,7 @@ PHP 8.3.6 / event 3.2.0）、1080p30 4096 kb/s、Linux ffmpeg `-c copy` 推流
 |---|---|
 | [docs/rtmp-parsing-performance.md](docs/rtmp-parsing-performance.md) | RTMP 解析热路径剖析 |
 | [docs/performance-improvements.md](docs/performance-improvements.md) | 压测瓶颈分析与改进方案（含实测开销拆解与优先级） |
-| [tests/bench/PROCEDURE.md](tests/bench/PROCEDURE.md) | 完整测试流程、环境准备、指标口径、常见问题 |
+| [tests/bench/PROCEDURE.md](tests/bench/PROCEDURE.md) | 完整测试流程、环境准备、指标统计方式、常见问题 |
 | [tests/bench/RESULTS.md](tests/bench/RESULTS.md) | 最新多进程性能数据与分析 |
 | [tests/bench/RESULTS_EN.md](tests/bench/RESULTS_EN.md) | Full data and analysis (English) |
 | [tests/bench/README.md](tests/bench/README.md) | 测试套件使用说明 |
@@ -294,14 +285,14 @@ php tests/smoke.php
 
 覆盖自动加载、MP4 box 字节结构、RTMP 握手回显、AVC SPS 解析、录像路径归一与 SQLite 索引读写。
 
-**回放链路 E2E 测试**（需服务器已启动，且 `ffmpeg` / `ffprobe` 可用）：
+**回放 E2E 测试**（需服务器已启动，且 `ffmpeg` / `ffprobe` 可用）：
 
 ```bash
 php tests/playback_e2e.php            # 运行全部用例
 php tests/playback_e2e.php aonly      # 只运行名称匹配的用例
 ```
 
-用例为数据驱动，新增场景只需在 `tests/playback_e2e.php` 的 `$CASES` 中加一项。每个用例会清理旧录像、用 ffmpeg 推流、等待分段落盘、发起回放请求，再用 `ffprobe` 校验轨道与时长、用 `ffmpeg` 做全量解码校验。
+用例为数据驱动，新增场景只需在 `tests/playback_e2e.php` 的 `$CASES` 中加一项。每个用例会清理旧录像、用 ffmpeg 推流、等待分段写入文件、发起回放请求，再用 `ffprobe` 校验轨道与时长、用 `ffmpeg` 做全量解码校验。
 
 CI 在 GitHub Actions 上对 PHP 8.2 / 8.3 / 8.4 执行语法检查与冒烟测试。
 
@@ -319,7 +310,7 @@ src/
 └── Utils/        二进制/HTTP/WS 流工具
 public/admin/     管理后台 SPA（原生 JS，i18n.js 提供中英文词典）
 packages/         vendored SabreAMF
-tests/            回放链路 E2E 测试
+tests/            回放 E2E 测试
 tests/bench/      性能基准测试套件（流程 + 脚本 + 结果）
 docs/screenshots/ README 使用的管理后台截图
 docs/multiprocess/ 多进程架构设计文档（按主题分册）
@@ -330,7 +321,7 @@ record/           录像输出目录（已 git 忽略）
 
 - 仅支持 H.264 / H.265（HEVC）+ AAC 编码流，其它编码可能无法正常工作
 - 浏览器播放 H.265 依赖操作系统的 HEVC 解码能力：Windows 需安装「HEVC 视频扩展」，macOS / iOS Safari 原生支持，Chrome / Edge 走系统硬解；未安装时画面会静默黑屏（无报错），建议后台用 `video.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"')` 预检
-- H.265 推流推荐使用 ffmpeg 7.x 及以上（旧版无法输出 Enhanced RTMP）
+- H.265 推流在 FFmpeg 6.x 下走 legacy FLV `codecId=12` 即可；FFmpeg 7.x 仅在需要 Enhanced RTMP `hvc1` 封装时才必需
 - 多进程部署：control / ingest / play / admin / record 各为单用途 worker；增加 play worker 扩展拉流，增加 ingest worker 扩展推流
 - **Windows 默认 `select` 事件循环在约 253 连接后整个进程卡死**，必须安装 `event` 扩展（见[环境要求](#环境要求)）；Linux 用 epoll 无此问题
 

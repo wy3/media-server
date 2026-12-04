@@ -35,6 +35,7 @@ namespace MediaServer\Utils;
  *   336 hevcSeq (8B)    最近 HEVC 序列头 seq
  *   344 flags (4B)      bit0=hasAudio bit1=hasVideo
  *   352 dataWrite (8B)  GOP 环写指针（字节，I 帧归零重新开始）
+ *   360 gopBroken (4B)  当前 GOP 因环满丢帧被标记为不可播（下个 I 帧清除）
  */
 class SharedMemoryFrameBus
 {
@@ -57,6 +58,7 @@ class SharedMemoryFrameBus
     private const OFF_HEVC_SEQ = 336;
     private const OFF_FLAGS = 344;
     private const OFF_DATA_WRITE = 352;
+    private const OFF_GOP_BROKEN = 360;
     private const HEADER_SIZE = 4096;
 
     /** 序列头区：紧跟段头，4 个固定槽（meta/avc/aac/hevc），各 64KB */
@@ -78,7 +80,7 @@ class SharedMemoryFrameBus
     private int $gopBlocks;
     private int $createdByMe = 0;
 
-    /** 本流在 arena 段内的槽位偏移（单流段模式恒 0） */
+    /** 本流在 arena 段内的槽位偏移 */
     private int $slotOffset = 0;
 
     /**
@@ -86,8 +88,8 @@ class SharedMemoryFrameBus
      * @param int $frameSlots 帧索引槽数（0=默认 200，约 3s GOP @30fps+交错音频）
      * @param int $dataKb GOP 环容量 KB（0=默认 2048KB ≈ 4Mbps 2s GOP 的 2 倍余量）
      * @param bool $create 不存在时是否创建（生产者=true，消费者=false）
-     * @param int $arenaIndex arena 段序号（-1 = 单流段模式：每路一个独立段）
-     * @param int $slotIndex arena 内槽位序号（与 arenaIndex 配套，>=0 时启用 arena 模式）
+     * @param int $arenaIndex arena 段序号（必须 >=0）
+     * @param int $slotIndex arena 内槽位序号（必须 >=0）
      * @param int $slotsPerArena 每段槽数（创建 arena 段时的段容量）
      */
     public function __construct(
@@ -95,8 +97,8 @@ class SharedMemoryFrameBus
         int $frameSlots = 0,
         int $dataKb = 0,
         bool $create = false,
-        int $arenaIndex = -1,
-        int $slotIndex = -1,
+        int $arenaIndex,
+        int $slotIndex,
         int $slotsPerArena = 0
     ) {
         if (!extension_loaded('shmop')) {
@@ -114,17 +116,18 @@ class SharedMemoryFrameBus
             + $this->frameSlots * self::FRAME_HEAD
             + $this->gopBlocks * self::GOP_BLOCK;
 
-        if ($arenaIndex >= 0 && $slotIndex >= 0) {
-            // arena 模式：一路流占 arena 段内一个 slot（key 共享、偏移平移）
-            $key = self::keyForArena($arenaIndex);
-            $this->slotIndex = $slotIndex;
-            $this->slotOffset = $slotIndex * $slotSize;
-            $size = $slotSize * max($slotsPerArena, $slotIndex + 1);
-        } else {
-            // 单流段模式（v4 兼容）：一段一路流
-            $key = self::keyForPath($path);
-            $size = $slotSize;
+        // 一路流占 arena 段内一个 slot（key 共享、偏移平移）。
+        // 缺少 arena 布局属配置/协议错误，直接抛错暴露，不做静默降级。
+        if ($arenaIndex < 0 || $slotIndex < 0) {
+            throw new \RuntimeException(
+                "SharedMemoryFrameBus requires arena layout (arenaIndex/slotIndex), got "
+                . "arena=$arenaIndex slot=$slotIndex for path: {$path}"
+            );
         }
+        $key = self::keyForArena($arenaIndex);
+        $this->slotIndex = $slotIndex;
+        $this->slotOffset = $slotIndex * $slotSize;
+        $size = $slotSize * max($slotsPerArena, $slotIndex + 1);
 
         if ($create) {
             $this->shm = @shmop_open($key, 'n', 0644, $size);
@@ -149,8 +152,7 @@ class SharedMemoryFrameBus
         }
 
         if ($this->shm === false) {
-            $label = $arenaIndex >= 0 ? "arena $arenaIndex slot $slotIndex" : "path: {$path}";
-            throw new \RuntimeException("Failed to open shm segment for $label");
+            throw new \RuntimeException("Failed to open shm segment for arena $arenaIndex slot $slotIndex (path: {$path})");
         }
 
         // 消费者以 slot 段头记录的实际布局为准（可能与构造参数不同）
@@ -159,15 +161,6 @@ class SharedMemoryFrameBus
             $this->frameSlots = $h['frameSlots'];
             $this->gopBlocks = $h['gopBlocks'];
         }
-    }
-
-    /**
-     * 确定性的 shm key（所有进程一致）。单流段模式（v4 兼容）用。
-     */
-    public static function keyForPath(string $path): int
-    {
-        // crc32 在 32 位有符号/无符号间差异，统一成正整数
-        return crc32($path) & 0x7FFFFFFF;
     }
 
     /**
@@ -197,6 +190,7 @@ class SharedMemoryFrameBus
         shmop_write($this->shm, pack('J', 0), $b + self::OFF_HEVC_SEQ);
         shmop_write($this->shm, pack('N', 0), $b + self::OFF_FLAGS);
         shmop_write($this->shm, pack('J', 0), $b + self::OFF_DATA_WRITE);
+        shmop_write($this->shm, pack('N', 0), $b + self::OFF_GOP_BROKEN);
     }
 
     private function frameBase(): int
@@ -226,6 +220,11 @@ class SharedMemoryFrameBus
         if ($version !== self::VERSION) return false;
         $storedPath = rtrim(shmop_read($this->shm, $b + self::OFF_PATH, 256), "\0");
         return $storedPath === $this->path;
+    }
+
+    public function gopBroken(): bool
+    {
+        return unpack('N', shmop_read($this->shm, $this->slotOffset + self::OFF_GOP_BROKEN, 4))[1] === 1;
     }
 
     public function writeSeq(): int
@@ -307,7 +306,15 @@ class SharedMemoryFrameBus
 
         $gopSize = $this->gopSize();
         if ($len > $gopSize) {
-            throw new \RuntimeException("Frame too large: $len > GOP ring $gopSize");
+            // 单帧超过 GOP 数据区容量：无法安全写入，整帧丢弃并标记当前 GOP 失效。
+            shmop_write($this->shm, pack('N', 1), $this->slotOffset + self::OFF_GOP_BROKEN);
+            return 0;
+        }
+
+        // 当前 GOP 已因环满丢帧失效：普通视频帧和音频帧都不再写入，
+        // 只保留 I 帧作为下个 GOP 的恢复点，避免广播解码上下文不完整的 GOP。
+        if ($this->gopBroken() && !($isKey && $frameType === 1)) {
+            return 0;
         }
 
         $seq = $this->writeSeq() + 1;
@@ -318,7 +325,8 @@ class SharedMemoryFrameBus
             : (int)unpack('J', shmop_read($this->shm, $this->slotOffset + self::OFF_DATA_WRITE, 8))[1];
 
         if ($dataWrite + $len > $gopSize) {
-            // 环满时整帧丢弃，保护当前 GOP 的 I 帧不被覆盖
+            // 环满时整帧丢弃，保护当前 GOP 的 I 帧不被覆盖，并标记本 GOP 后续不可播
+            shmop_write($this->shm, pack('N', 1), $this->slotOffset + self::OFF_GOP_BROKEN);
             return 0;
         }
 
@@ -336,6 +344,7 @@ class SharedMemoryFrameBus
         shmop_write($this->shm, pack('J', $dataWrite + $len), $b + self::OFF_DATA_WRITE);
         if ($isKey) {
             shmop_write($this->shm, pack('J', $seq), $b + self::OFF_LAST_KEY_SEQ);
+            shmop_write($this->shm, pack('N', 0), $b + self::OFF_GOP_BROKEN);
         }
         shmop_write($this->shm, pack('J', $seq), $b + self::OFF_WRITE_SEQ);
 
@@ -384,17 +393,9 @@ class SharedMemoryFrameBus
     /**
      * 读取最新帧（播放端允许丢帧时用）。
      */
-    public function readLatest(): ?array
-    {
-        return $this->read($this->writeSeq());
-    }
-
     public function frameSlots(): int { return $this->frameSlots; }
     public function gopBlocks(): int { return $this->gopBlocks; }
     public function createdByMe(): bool { return (bool)$this->createdByMe; }
-
-    /** 兼容旧接口：publisher 用 frameSlots 做 GOP 上限告警 */
-    public function slotCount(): int { return $this->frameSlots; }
 
     /**
      * 非破坏性关闭（探测场景）：只关句柄，不删段/不清 slot。
@@ -412,18 +413,15 @@ class SharedMemoryFrameBus
     /**
      * 销毁本流的 slot 标记。
      *
-     * arena 模式下**不能** shmop_delete 整段（会连带毁掉同段其它流），
+     * 段是多流共享的，**不能** shmop_delete 整段（会连带毁掉同段其它流），
      * 只清 slot 头部的 path，槽位由 control 回收再分配；新流写入时
      * initHeader 会覆写全部段头字段。
      */
     public function destroy(): void
     {
         if ($this->shm !== false) {
-            if ($this->slotOffset > 0) {
-                shmop_write($this->shm, str_repeat("\0", 256), $this->slotOffset + self::OFF_PATH);
-            } else {
-                @shmop_delete($this->shm);
-            }
+            // 只清本 slot 的 path 标记；绝不能 shmop_delete 整段（会毁掉同段其它流）。
+            shmop_write($this->shm, str_repeat("\0", 256), $this->slotOffset + self::OFF_PATH);
             shmop_close($this->shm);
             $this->shm = false;
         }

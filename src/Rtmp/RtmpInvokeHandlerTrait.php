@@ -152,8 +152,8 @@ trait RtmpInvokeHandlerTrait
                 'path' => $this->publishStreamPath,
                 'pid' => getmypid(),
                 'shm' => [
-                    'frameSlots' => (int)(getenv('MP_SHM_FRAMESLOTS') ?: 200),
-                    'gopKb' => (int)(getenv('MP_SHM_DATAKB') ?: 2048),
+                    'frameSlots' => \MediaServer\ServerConfig::$shmFrameSlots ?: 200,
+                    'gopKb' => \MediaServer\ServerConfig::$shmDataKb ?: 2048,
                 ],
             ], function (?array $reply) {
                 if ($reply === null || ($reply['ok'] ?? false) !== true) {

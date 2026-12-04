@@ -80,28 +80,32 @@ class SharedMemoryFrameBusConsumer
     private array $streamShm = [];
 
     /**
-     * 流的段定位键。arena 模式 = crc32("a{arena}:{slot}")；
-     * 单流段模式 = crc32(path)（v4 兼容）。
+     * 流的段定位键（crc32("a{arena}:{slot}")）。
+     *
+     * 只支持 arena 模式；缺少布局说明注册协议异常，直接抛错暴露。
      */
     private function segmentKey(string $path): int
     {
         $layout = $this->streamShm[$path] ?? \MediaServer\MediaServer::getStreamShmLayout($path);
-        if (isset($layout['arena'], $layout['slot'])) {
-            return crc32('a' . $layout['arena'] . ':' . $layout['slot']);
+        if (!isset($layout['arena'], $layout['slot'])) {
+            throw new \RuntimeException("Missing arena layout for path: {$path}");
         }
-        return SharedMemoryFrameBus::keyForPath($path);
+        return crc32('a' . $layout['arena'] . ':' . $layout['slot']);
     }
 
     /**
-     * 构造该流的段访问对象（按 control 下发的布局选 arena slot 或单流段）。
+     * 构造该流的段访问对象（使用 control 下发的 arena slot 布局）。
      */
     private function openSegment(string $path): SharedMemoryFrameBus
     {
         $layout = $this->streamShm[$path] ?? \MediaServer\MediaServer::getStreamShmLayout($path);
+        if (!isset($layout['arena'], $layout['slot'])) {
+            throw new \RuntimeException("Missing arena layout for path: {$path}");
+        }
         return new SharedMemoryFrameBus(
             $path, $this->frameSlots, $this->dataKb, false,
-            isset($layout['arena']) ? (int)$layout['arena'] : -1,
-            isset($layout['slot']) ? (int)$layout['slot'] : -1,
+            (int)$layout['arena'],
+            (int)$layout['slot'],
             isset($layout['slotsPerArena']) ? max(1, (int)$layout['slotsPerArena']) : 0
         );
     }
@@ -595,6 +599,10 @@ class SharedMemoryFrameBusConsumer
         while ($this->lastReadSeq[$key] < $writeSeq) {
             if (microtime(true) >= $deadline || $sent >= $maxFrames) break;
             $seq = $this->lastReadSeq[$key] + 1;
+            if ($seg->gopBroken()) {
+                $this->lastReadSeq[$key] = max($this->lastReadSeq[$key], $seg->lastKeySeq());
+                continue;
+            }
             $frame = $seg->read($seq);
             $this->lastReadSeq[$key] = $seq;
             if ($frame === null) {

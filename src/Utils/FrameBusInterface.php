@@ -11,7 +11,6 @@ use MediaServer\PushServer\PublishStreamInterface;
  * 帧分发总线接口。
  *
  * 抽象「一帧如何送达所有消费者」这件事：
- * - 单进程：直接遍历播放端发送（InProcessFrameBus）
  * - 多进程：写共享内存 + UDP 组播通知（SharedMemoryFrameBus）
  *
  * 上层（推流 handler）只管 emit('on_frame')，不关心分发方式。

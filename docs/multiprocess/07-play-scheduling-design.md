@@ -93,7 +93,7 @@ if (microtime(true) >= $deadline) break;
 if ($sent >= $maxFrames) break;
 ```
 
-返回值仍为本轮实际扇出的帧数。
+返回值仍为本轮实际发送出去的帧数。
 
 ## 4. 播放端发送状态
 

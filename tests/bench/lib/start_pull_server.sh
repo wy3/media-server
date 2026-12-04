@@ -17,7 +17,7 @@ export MP_PLAY_RTMP_PORT="$PLAY_PORT"
 export MP_REGISTRY_PORT="$REG_PORT"
 export MP_REGISTRY_CLIENT_ADDR="127.0.0.1:$REG_PORT"
 export MP_ADMIN_HTTP_PORT="$ADMIN_PORT"
-setsid nohup php -d memory_limit=1G start.php start > /tmp/pull_server.log 2>&1 < /dev/null &
+setsid nohup php -d memory_limit=4G start.php start > /tmp/pull_server.log 2>&1 < /dev/null &
 sleep 3
 up=0
 (echo > /dev/tcp/127.0.0.1/$PUSH_PORT) 2>/dev/null && up=1
