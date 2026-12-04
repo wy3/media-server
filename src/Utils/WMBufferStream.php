@@ -18,7 +18,11 @@ class WMBufferStream extends BinaryStream implements EventEmitterInterface
     public function __construct(TcpConnection $connection)
     {
         $this->connection = $connection;
-        $this->connection->protocol = $this;
+        // Workerman v5 的 ConnectionInterface::$protocol 只接受 ?string，
+        // 协议实例改放 context；静态 input() 从 context 取回。
+        $connection->protocol = self::class;
+        $connection->context ??= new \stdClass();
+        $connection->context->wmBufferStream = $this;
         $this->connection->onClose = [$this, '_onClose'];
         $this->connection->onError = [$this, '_onError'];
 
@@ -29,6 +33,7 @@ class WMBufferStream extends BinaryStream implements EventEmitterInterface
     public function _onClose(TcpConnection $con): void
     {
         $this->connection->protocol = null;
+        unset($this->connection->context->wmBufferStream);
         $this->connection = null;
         $this->emit("onClose");
         $this->removeAllListeners();
@@ -42,7 +47,7 @@ class WMBufferStream extends BinaryStream implements EventEmitterInterface
     public static function input(string $buffer, TcpConnection $connection): int
     {
         /** @var WMBufferStream $me */
-        $me = $connection->protocol;
+        $me = $connection->context->wmBufferStream;
         //reset recv buffer
         $me->recvBuffer($buffer);
         $me->emit("onData", [$me]);

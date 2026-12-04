@@ -74,12 +74,10 @@
 
 ## Requirements
 
-- PHP >= 8.2 (tested on PHP 8.4), extension: `json`
+- PHP >= 8.2 (tested on PHP 8.3 / 8.4 with Workerman 5.2), extension: `json`
 - Composer
 - Required for multi-process: `shmop` extension
-  - **Strongly recommended on Windows**: the default `select` event loop hangs the entire process past ~253 connections (even the HTTP API stops responding). With `event` it handles 1000+ connections
-  - Linux uses epoll and has no such limit; `event` still helps
-  - Note: `ev` does **not** work on Windows (watching sockets raises `WSAENOTSOCK`); you must use `event`
+  - Linux / WSL deployment is supported; `event` is optional and improves throughput
 - Running the E2E tests requires `ffmpeg` / `ffprobe`
 
 ## Quick Start
@@ -289,7 +287,21 @@ Two suites are provided.
 php tests/smoke.php
 ```
 
-Covers autoloading, MP4 box byte layout, RTMP handshake echo behaviour, AVC SPS parsing, recording path sanitization and SQLite index read/write.
+Covers autoloading, MP4 box byte layout, RTMP handshake echo behaviour, AVC SPS parsing, recording path sanitization, SQLite index read/write, and HTTP chunked streaming (split chunks, pipelined bytes after the terminal chunk, chunk-size overflow, cleanup on disconnect).
+
+**Ingest/playback E2E verification** — requires a running server plus `ffmpeg` / `ffprobe`:
+
+```bash
+# HTTP-FLV chunked publish + HTTP-FLV playback
+ffmpeg -re -f lavfi -i testsrc=size=320x180:rate=15 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -f flv \
+  http://127.0.0.1:18081/live/test.flv
+curl -N http://127.0.0.1:18080/live/test.flv
+
+# RTMP publish + RTMP playback
+ffmpeg -re -f lavfi -i testsrc=size=320x180:rate=15 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -f flv \
+  rtmp://127.0.0.1:1935/live/test2
+ffprobe rtmp://127.0.0.1:1936/live/test2
+```
 
 **Playback E2E tests** — requires a running server plus `ffmpeg` / `ffprobe`:
 
@@ -329,8 +341,6 @@ record/           Recording output (git-ignored)
 - Browser playback of H.265 depends on OS-level HEVC decoding: on Windows the "HEVC Video Extensions" package must be installed, macOS / iOS Safari support it natively, and Chrome / Edge use the system decoder. Without it the video silently renders black (no error), so pre-flight with `video.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"')`
 - H.265 push works with FFmpeg 6.x via legacy FLV codecId=12; FFmpeg 7.x is only needed for the Enhanced RTMP hvc1 variant
 - Multi-process deployment: control / ingest / play / admin / record run as separate single-purpose workers; add play workers to scale playback and ingest workers to scale publishing
-- **The default `select` event loop on Windows hangs the entire process past ~253 connections**; install the `event` extension (see [Requirements](#requirements)). Linux uses epoll and is unaffected
-
 - The latency measurement method is only accurate to ±30 ms — it can detect order-of-magnitude degradation but not fine differences
 - Streams that add or drop a track mid-flight are not handled (a mid-stream track switch can corrupt the active segment)
 - The sample table for a playback request is built in memory, so very long ranges are best avoided; always bound `end` for long recordings

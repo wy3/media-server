@@ -5,9 +5,7 @@ declare(strict_types=1);
 namespace MediaServer\Utils;
 
 use MediaServer\ServerConfig;
-use MediaServer\Utils\Timer as AdaptiveTimer;
-use Workerman\Events\EventInterface;
-use Workerman\Worker;
+use Workerman\Timer;
 
 /**
  * 多进程帧消费者（shm 刷帧 + control 事件驱动流生命周期）。
@@ -185,8 +183,11 @@ class SharedMemoryFrameBusConsumer
         $this->paths[$key] = $path;
     }
 
-    /** 刷帧循环的自续定时器会话 ID（null = 未运行）。 */
-    private ?int $pollSession = null;
+    /** 刷帧循环的一次性定时器 ID（null = 未运行）。 */
+    private ?int $pollTimerId = null;
+
+    /** 刷帧循环代次；停止时递增，阻止正在执行的回调再次续期。 */
+    private int $pollGeneration = 0;
 
     /**
      * 启动刷帧循环。
@@ -196,20 +197,40 @@ class SharedMemoryFrameBusConsumer
      */
     private function startPollLoop(): void
     {
-        if ($this->pollSession !== null) {
+        if ($this->pollTimerId !== null) {
             return;
         }
 
-        $this->pollSession = AdaptiveTimer::addAdaptive(
-            function (): bool {
-                $frames = $this->pollFrames();
-                $this->checkAwaitTimeout();
+        $generation = $this->pollGeneration;
+        $this->armPoll($generation, 0.0);
+    }
 
-                return $frames > 0;
-            },
-            $this->idleInterval,
-            0.0
-        ) ?: null;
+    /**
+     * 排下一轮刷帧。
+     *
+     * Workerman\Timer::delay() 是一次性定时器；只有回调确实有帧输出时才继续用
+     * 0 延迟排下一轮，否则退避到 $idleInterval，避免占满事件循环。
+     *
+     * @param int   $generation 启动代次，防止已停止的循环继续续期
+     * @param float $delay      本轮延迟秒数
+     */
+    private function armPoll(int $generation, float $delay): void
+    {
+        if ($generation !== $this->pollGeneration) {
+            return;
+        }
+
+        $this->pollTimerId = Timer::delay(max(0.0, $delay), function () use ($generation): void {
+            if ($generation !== $this->pollGeneration) {
+                return;
+            }
+
+            $this->pollTimerId = null;
+            $frames = $this->pollFrames();
+            $this->checkAwaitTimeout();
+
+            $this->armPoll($generation, $frames > 0 ? 0.0 : $this->idleInterval);
+        }, [], false);
     }
 
     /**
@@ -217,12 +238,12 @@ class SharedMemoryFrameBusConsumer
      */
     private function stopPollLoop(): void
     {
-        if ($this->pollSession === null) {
-            return;
-        }
+        $this->pollGeneration++;
 
-        AdaptiveTimer::del($this->pollSession);
-        $this->pollSession = null;
+        if ($this->pollTimerId !== null) {
+            Timer::del($this->pollTimerId);
+            $this->pollTimerId = null;
+        }
     }
 
     /**

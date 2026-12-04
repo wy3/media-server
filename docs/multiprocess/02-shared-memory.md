@@ -397,32 +397,37 @@ PHP 用户态循环，而**不是组播机制本身**。且丢包率与发送速
 
 #### 做法一：有帧 0 间隔自续，无帧退避 10ms
 
-用新的 `MediaServer\Utils\Timer::addAdaptive()`：
+直接用 Workerman 的一次性定时器 `Timer::delay()` 自续：
 
 ```php
-$this->pollSession = AdaptiveTimer::addAdaptive(
-    function (): bool {
+$this->armPoll($generation, 0.0);
+
+// armPoll 内部按本轮结果重排
+$this->pollTimerId = Timer::delay(
+    $delay,
+    function () use ($generation): void {
         $frames = $this->pollFrames();      // 返回本轮发送出去的帧数
         $this->checkAwaitTimeout();
-        return $frames > 0;                 // 有帧 → 下一轮立即
+        $this->armPoll($generation, $frames > 0 ? 0.0 : $this->idleInterval);
     },
-    $this->idleInterval,                    // 无帧 → 10ms（IDLE_INTERVAL）
-    0.0                                     // 有帧 → 0 间隔
+    [],
+    false                                   // 一次性定时器
 );
 ```
 
-**为什么不能用 `Workerman\Timer`**：它 `if ($time_interval <= 0)` 直接拒绝并打印
-`bad time_interval`，无法表达「立即进入下一轮」。
+**为什么不能直接复用固定间隔定时器**：Workerman v5 的 `Timer::add()` 可以接受
+`0`，但它是固定周期定时器，没有「本轮有数据就立即进入下一轮、空闲退避」的自适应语义。
 
-**为什么不能用持久定时器 `EV_TIMER` + `interval=0`**：ext-event 把 0 当作一次性，
-实测 0.2 秒内只触发 **1 次**。必须用 `EV_TIMER_ONCE` 在回调末尾重排。
+**为什么用一次性 delay 自续**：`Timer::delay()` 内部调用事件循环的
+`delay()`，是一次性定时器；每轮回调结束后按业务返回值重排下一轮，可以实现
+有帧 0 间隔、无帧退避。
 
 实测（`tests/bench/verify_adaptive_timer.php`）：
 
 | 场景 | 结果 |
 |---|---|
 | 0 间隔自续（回调恒返回 true） | **482,283 次/秒** |
-| 持久 `EV_TIMER(0)` 对照 | **1 次**（证明必须走 ONCE 自续） |
+| 固定延迟 0 的对照 | ext-event 的持久定时器只触发 **1 次**；一次性定时器自续可持续触发 |
 | 无帧退避 10ms | 0.25s 内 5 次（符合预期） |
 | 空闲 CPU | **0.0%** |
 

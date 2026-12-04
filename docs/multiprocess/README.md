@@ -18,9 +18,8 @@
 | 场景 | 命令 | 说明 |
 |---|---|---|
 | Linux / WSL 正式部署 | `php start.php start` | Workerman 原生多 worker，`$worker->count` + `reusePort` |
-| Windows 开发/测试 | `php start_windows.php` | 通过 `proc_open` 拉起 `worker.php` 进程 |
 
-Windows 入口仅用于本地开发与联调；生产部署请使用 Linux / WSL 的 `start.php`。
+生产、开发和测试均使用 Linux / WSL 的 `start.php`。
 
 ## 当前架构
 
@@ -57,7 +56,7 @@ Windows 入口仅用于本地开发与联调；生产部署请使用 Linux / WSL
 | PHP | 8.2+ |
 | 扩展 | `ext-json` |
 | 多进程共享内存 | `ext-shmop` |
-| Composer | `workerman/workerman ^4.1` |
+| Composer | `workerman/workerman ^5.2` |
 | Composer | `evenement/evenement ^3.0` |
 | Composer | `apix/log ^1.2` |
 | 推流 / E2E | `ffmpeg` / `ffprobe` |

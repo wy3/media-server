@@ -36,7 +36,7 @@
   "@type": "SoftwareApplication",
   "name": "PHP Media Server",
   "applicationCategory": "MultimediaApplication",
-  "operatingSystem": "Windows, Linux, macOS",
+  "operatingSystem": "Linux, WSL",
   "description": "A media server on Workerman, implemented in PHP: RTMP / HTTP-FLV ingest, RTMP / HTTP-FLV / WS-FLV playback, fMP4 recording with millisecond-precise replay, and a bilingual admin console.",
   "url": "https://wy3.github.io/media-server/",
   "codeRepository": "https://github.com/wy3/media-server",
@@ -273,7 +273,7 @@
       <header class="section-head reveal">
         <p class="kicker">Deployment</p>
         <h2>Multi-worker architecture</h2>
-        <p class="section-sub">Linux / WSL runs Workerman native workers with count + reusePort. Windows is a development entry point only.</p>
+        <p class="section-sub">Linux / WSL runs Workerman native workers with count + reusePort. Use <code>start.php</code> for deployment and development.</p>
       </header>
       <div class="arch-diagram reveal" role="img" aria-label="Multi-worker media server architecture: ingest workers on the left, control and admin above shared memory in the middle, play workers on the right, record workers below">
         <svg viewBox="0 0 1120 430" xmlns="http://www.w3.org/2000/svg">
@@ -339,10 +339,10 @@
       </div>
       <div class="steps reveal" style="margin-top:18px">
         <article class="step"><span class="step-num">1</span><div class="step-body"><h3>Start on Linux / WSL</h3><div class="code"><button class="copy" type="button">Copy</button><pre><code>php start.php start</code></pre></div><p class="step-note">Also supports stop / restart / status. Scaling uses worker count + reusePort.</p></div></article>
-        <article class="step"><span class="step-num">2</span><div class="step-body"><h3>Windows development</h3><div class="code"><button class="copy" type="button">Copy</button><pre><code>php start_windows.php</code></pre></div><p class="step-note">Development entry point only. It launches worker.php processes with proc_open.</p></div></article>
+        <article class="step"><span class="step-num">2</span><div class="step-body"><h3>Live stream testing</h3><div class="code"><button class="copy" type="button">Copy</button><pre><code>curl -N http://127.0.0.1:18080/live/stream.flv</code></pre></div><p class="step-note">HTTP-FLV and RTMP ingest/playback share the same <code>start.php</code> entry point.</p></div></article>
       </div>
       <div class="cards reveal" style="margin-top:18px">
-        <article class="card"><h3>Dependencies</h3><p>PHP 8.2+, ext-json, ext-shmop, workerman/workerman ^4.1, evenement/evenement ^3.0, apix/log ^1.2. ffmpeg / ffprobe are needed for push and E2E tests. The console has no Node build step.</p></article>
+        <article class="card"><h3>Dependencies</h3><p>PHP 8.2+, ext-json, ext-shmop, workerman/workerman ^5.2, evenement/evenement ^3.0, apix/log ^1.2. ffmpeg / ffprobe are needed for push and E2E tests. The console has no Node build step.</p></article>
         <article class="card"><h3>Configuration</h3><p>Configure <code>ServerConfig</code> in <code>start.php</code>, or override it with MP_INGEST_COUNT, MP_PLAY_COUNT, MP_*_PORT, MP_REGISTRY_*, MP_SHM_* and MP_MEMORY_LIMIT environment variables.</p></article>
         <article class="card"><h3>Console improvements</h3><p>Live bitrate and detailed stream information are now visible in the console. Stream details are cleaned up on close, play counts are per path, and live preview always uses the play port.</p></article>
         <article class="card"><h3>Runtime fixes</h3><p>getSettings and listRecordFiles are handled locally by admin; Worker::runAll is wired into the process entry; admin serves static files only, while play serves FLV only.</p></article>

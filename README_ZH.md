@@ -73,12 +73,9 @@
 
 ## 环境要求
 
-- PHP >= 8.2（已在 PHP 8.4 验证），扩展：`json`
+- PHP >= 8.2（已在 PHP 8.3 / 8.4 + Workerman 5.2 验证），扩展：`json`
 - Composer
-- 扩展：`shmop`（多进程共享内存）；Linux 使用 epoll，无需额外事件扩展
-  - **Windows 强烈建议**：默认 `select` 事件循环在约 253 连接后整个进程卡死（连 HTTP API 都不响应），装 `event` 后可支撑 1000+ 连接
-  - Linux 用 epoll，无此限制；装 `event` 仍有收益
-  - 注意：`ev` 在 Windows 上**不可用**（监视 socket 报 `WSAENOTSOCK`），必须用 `event`
+- 扩展：`shmop`（多进程共享内存）；支持 Linux / WSL 部署，`event` 可选且可提升吞吐
 - 运行 E2E 测试需要 `ffmpeg` / `ffprobe`
 
 ## 快速开始
@@ -283,9 +280,23 @@ bash tests/bench/hold_pull.sh 8 6000 60 2
 php tests/smoke.php
 ```
 
-覆盖自动加载、MP4 box 字节结构、RTMP 握手回显、AVC SPS 解析、录像路径归一与 SQLite 索引读写。
+覆盖自动加载、MP4 box 字节结构、RTMP 握手回显、AVC SPS 解析、录像路径归一与 SQLite 索引读写，以及 HTTP chunked 流式解析（跨包 chunk、终止块后的 pipelined 字节、chunk 大小溢出、连接关闭清理）。
 
-**回放 E2E 测试**（需服务器已启动，且 `ffmpeg` / `ffprobe` 可用）：
+**推拉流 E2E 验证**（需服务器已启动，且 `ffmpeg` / `ffprobe` 可用）：
+
+```bash
+# HTTP-FLV chunked 推流 + HTTP-FLV 播放
+ffmpeg -re -f lavfi -i testsrc=size=320x180:rate=15 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -f flv \
+  http://127.0.0.1:18081/live/test.flv
+curl -N http://127.0.0.1:18080/live/test.flv
+
+# RTMP 推流 + RTMP 播放
+ffmpeg -re -f lavfi -i testsrc=size=320x180:rate=15 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -f flv \
+  rtmp://127.0.0.1:1935/live/test2
+ffprobe rtmp://127.0.0.1:1936/live/test2
+```
+
+**回放 E2E 测试** （需服务器已启动，且 `ffmpeg` / `ffprobe` 可用）：
 
 ```bash
 php tests/playback_e2e.php            # 运行全部用例
@@ -323,8 +334,6 @@ record/           录像输出目录（已 git 忽略）
 - 浏览器播放 H.265 依赖操作系统的 HEVC 解码能力：Windows 需安装「HEVC 视频扩展」，macOS / iOS Safari 原生支持，Chrome / Edge 走系统硬解；未安装时画面会静默黑屏（无报错），建议后台用 `video.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"')` 预检
 - H.265 推流在 FFmpeg 6.x 下走 legacy FLV `codecId=12` 即可；FFmpeg 7.x 仅在需要 Enhanced RTMP `hvc1` 封装时才必需
 - 多进程部署：control / ingest / play / admin / record 各为单用途 worker；增加 play worker 扩展拉流，增加 ingest worker 扩展推流
-- **Windows 默认 `select` 事件循环在约 253 连接后整个进程卡死**，必须安装 `event` 扩展（见[环境要求](#环境要求)）；Linux 用 epoll 无此问题
-
 - 时延测试方法精度有限（±30ms），仅能检测数量级劣化，不能用于精细对比
 - 推流过程中增删轨道未做处理（中途切换轨道会损坏当前分段）
 - 回放请求的样本表在内存中构建，超长时间范围建议限制 `end`，避免内存与耗时膨胀

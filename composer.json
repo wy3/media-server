@@ -13,7 +13,7 @@
         "ext-json": "*",
         "evenement/evenement": "^3.0",
         "apix/log": "^1.2",
-        "workerman/workerman": "^4.1"
+        "workerman/workerman": "^5.2"
     },
     "autoload": {
         "psr-4": { 

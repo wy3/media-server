@@ -19,7 +19,15 @@ class RequestBodyStream extends EventEmitter
     private string $buffer = '';
     private bool $ended = false;
 
-    public function __construct(?Request $request = null)
+    /** @var list<string> 尚未有 data 监听器时缓存的已解析 chunk */
+    private array $pendingChunks = [];
+
+    public function __construct(?Request $request = null, private readonly int $maxBufferSize = 10485760)
+    {
+        $this->request = $request;
+    }
+
+    public function setRequest(?Request $request): void
     {
         $this->request = $request;
     }
@@ -31,18 +39,28 @@ class RequestBodyStream extends EventEmitter
 
     /**
      * 推入原始 chunked 字节，增量解析并立即把完整 chunk 作为 data 事件发出。
+     *
+     * @return int 应从 TcpConnection recvBuffer 消费的字节数：
+     *             未到终止块时消费全部输入；到终止块时只消费到终止 CRLF，
+     *             保留其后的 pipelined 字节给 Workerman 继续解析。
      */
-    public function feed(string $data): void
+    public function feed(string $data): int
     {
         if ($this->ended || $data === '') {
-            return;
+            return 0;
+        }
+        $inputLength = \strlen($data);
+        if (\strlen($this->buffer) + $inputLength > $this->maxBufferSize) {
+            $this->fail(new \RuntimeException('Chunked body exceeds maxPackageSize.'));
+            return $inputLength;
         }
         $this->buffer .= $data;
+        $consumedFromInput = $inputLength;
 
         while (true) {
             $lineEnd = \strpos($this->buffer, "\r\n");
             if (false === $lineEnd) {
-                return;
+                return $consumedFromInput;
             }
 
             $semiPos = \strpos($this->buffer, ';');
@@ -50,40 +68,59 @@ class RequestBodyStream extends EventEmitter
             $hexStr = \trim(\substr($this->buffer, 0, $hexEnd));
             if ($hexStr === '' || !\ctype_xdigit($hexStr) || isset($hexStr[16])) {
                 $this->fail(new \RuntimeException('Invalid chunk size line.'));
-                return;
+                return $consumedFromInput;
             }
 
             $chunkSize = \hexdec($hexStr);
+            if (\is_float($chunkSize)) {
+                $this->fail(new \RuntimeException('Chunk size overflow.'));
+                return $consumedFromInput;
+            }
             $pos = $lineEnd + 2;
 
             if ($chunkSize === 0) {
-                $trailerEnd = \strpos($this->buffer, "\r\n\r\n", $pos);
-                if (false === $trailerEnd) {
-                    $directEnd = \strpos($this->buffer, "\r\n", $pos);
-                    if (false !== $directEnd && $directEnd === $pos) {
-                        $this->buffer = \substr($this->buffer, $pos + 2);
-                        $this->end();
-                        return;
+                while (true) {
+                    $lineEnd = \strpos($this->buffer, "\r\n", $pos);
+                    if (false === $lineEnd) {
+                        return $consumedFromInput;
                     }
-                    return;
+                    if ($lineEnd === $pos) {
+                        $total = $lineEnd + 2;
+                        $trailing = \strlen($this->buffer) - $total;
+                        $consumedFromInput = \max(0, $inputLength - $trailing);
+                        $this->buffer = \substr($this->buffer, $total);
+                        $this->end();
+                        return $consumedFromInput;
+                    }
+                    $pos = $lineEnd + 2;
                 }
-                $this->buffer = \substr($this->buffer, $trailerEnd + 4);
-                $this->end();
-                return;
             }
 
             if (\strlen($this->buffer) < $pos + $chunkSize + 2) {
-                return;
+                return $consumedFromInput;
             }
             if (\substr($this->buffer, $pos + $chunkSize, 2) !== "\r\n") {
                 $this->fail(new \RuntimeException('Invalid chunk terminator.'));
-                return;
+                return $consumedFromInput;
             }
 
             $payload = \substr($this->buffer, $pos, $chunkSize);
-            $this->buffer = \substr($this->buffer, $pos + $chunkSize + 2);
+            $total = $pos + $chunkSize + 2;
+            $this->buffer = \substr($this->buffer, $total);
             $this->push($payload);
         }
+    }
+
+    public function on($event, callable $listener)
+    {
+        $result = parent::on($event, $listener);
+        if ($event === 'data' && $this->pendingChunks !== []) {
+            foreach ($this->pendingChunks as $chunk) {
+                $this->emit('data', [$chunk]);
+            }
+            $this->pendingChunks = [];
+        }
+        return $result;
     }
 
     /**
@@ -92,6 +129,11 @@ class RequestBodyStream extends EventEmitter
     public function push(string $data): void
     {
         if ($this->ended || $data === '') {
+            return;
+        }
+        $listeners = $this->listeners('data');
+        if ($listeners === []) {
+            $this->pendingChunks[] = $data;
             return;
         }
         $this->emit('data', [$data]);

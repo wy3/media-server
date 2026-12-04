@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 /**
- * 跨进程 shmop 验证（Windows）。
+ * 跨进程 shmop 验证。
  *
  * 用法：
  *   php verify_shmop_xproc.php parent    # 父进程：创建段、起子进程、校验

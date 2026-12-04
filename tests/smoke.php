@@ -8,6 +8,7 @@
  *  - MP4 box 生成的字节结构（长度前缀、类型标识）
  *  - RTMP 握手 S1/S2 的长度与回显字段
  *  - AVC SPS 的 Exp-Golomb 解析与分辨率/档次识别
+ *  - HTTP chunked 流式解析、跨包 chunk、溢出检测、连接关闭清理
  *  - 录像路径安全化与 SQLite 索引 schema 建表
  *  - 刷帧预算、慢连接状态机、共享内存环满丢帧
  */
@@ -33,6 +34,10 @@ use MediaServer\Utils\SharedMemoryFrameBus;
 use MediaServer\Utils\SharedMemoryFrameBusConsumer;
 use MediaServer\Utils\StreamRegistryClient;
 use Evenement\EventEmitterTrait;
+use MediaServer\Http\ExtHttpProtocol;
+use MediaServer\Http\RequestBodyStream;
+use Workerman\Connection\TcpConnection;
+use Workerman\Events\Select;
 
 $passed = 0;
 $failed = 0;
@@ -266,6 +271,66 @@ check('HEVC moov 含 hvcC 配置', str_contains($hvcMoov, 'hvcC'));
 check('HEVC moov 不含 avc1', !str_contains($hvcMoov, 'avc1'));
 check('HEVC moov 长度前缀正确', unpack('N', substr($hvcMoov, 0, 4))[1] === strlen($hvcMoov));
 check('HEVC ftyp 含 hvc1 brand', str_contains(Mp4Muxer::ftypHEVC(), 'hvc1'));
+
+/**
+ * 构造带 ExtHttpProtocol 的 TcpConnection，用于协议层测试。
+ *
+ * @return TcpConnection
+ */
+function smokeHttpConnection(): TcpConnection
+{
+    $server = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+    if ($server === false) {
+        throw new RuntimeException('Unable to create test socket: ' . $errstr);
+    }
+    $address = stream_socket_get_name($server, false);
+    $client = stream_socket_client("tcp://$address", $cerrno, $cerrstr, 1);
+    stream_socket_accept($server, 1);
+    fclose($server);
+    if ($client === false) {
+        throw new RuntimeException('Unable to connect test socket: ' . $cerrstr);
+    }
+    $connection = new TcpConnection(new Select(), $client, '127.0.0.1:1234');
+    $connection->protocol = ExtHttpProtocol::class;
+    $connection->context = new stdClass();
+    return $connection;
+}
+
+echo "== HTTP chunked 流式解析 ==\n";
+$chunkedHeader = "POST /live/x.flv HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n";
+$chunkedConn = smokeHttpConnection();
+$headerLength = ExtHttpProtocol::input($chunkedHeader, $chunkedConn);
+check('POST chunked 只返回 header 长度', $headerLength === strlen($chunkedHeader), 'got ' . var_export($headerLength, true));
+check('POST chunked 建立 bodyStream', isset($chunkedConn->context->bodyStream));
+$bodyStream = $chunkedConn->context->bodyStream;
+$chunks = [];
+$bodyStream->on('data', static function (string $data) use (&$chunks): void {
+    $chunks[] = $data;
+});
+$firstConsumed = $bodyStream->feed("3\r\nab");
+check('跨包 chunk：首包未重复解析', $chunks === [] && $firstConsumed > 0);
+$secondConsumed = $bodyStream->feed("c\r\n0\r\n\r\nNEXT");
+check('跨包 chunk：尾包完成解析', $chunks === ['abc'], 'got ' . json_encode($chunks));
+check('跨包 chunk：正确结束', $bodyStream->isEnded());
+check('跨包 chunk：终止块后保留 pipelined 字节', $secondConsumed < strlen("c\r\n0\r\n\r\nNEXT"));
+
+$overflowStream = new RequestBodyStream(null);
+$overflowError = null;
+$overflowStream->on('error', static function (Throwable $e) use (&$overflowError): void {
+    $overflowError = $e->getMessage();
+});
+$overflowStream->feed("FFFFFFFFFFFFFFFF\r\n");
+check('chunk size 溢出报错', $overflowError !== null, 'got ' . var_export($overflowError, true));
+
+$closeConn = smokeHttpConnection();
+$closeStream = new RequestBodyStream(null);
+$closeConn->context->bodyStream = $closeStream;
+$closeError = null;
+$closeStream->on('error', static function (Throwable $e) use (&$closeError): void {
+    $closeError = $e->getMessage();
+});
+ExtHttpProtocol::onClose($closeConn);
+check('连接关闭触发 bodyStream 清理', $closeError !== null);
 
 echo "== 录像路径与索引 ==\n";
 check('sanitizePath 归一斜杠', RecorderManager::sanitizePath('/live/cam1') === 'live_cam1');

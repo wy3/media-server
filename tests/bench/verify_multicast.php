@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 /**
- * 用 PHP 跨平台 MCAST_JOIN_GROUP API 验证组播（Windows 8.4）。
+ * 用 PHP 跨平台 MCAST_JOIN_GROUP API 验证组播。
  *
  * MCAST_JOIN_GROUP 接受 ['group' => '239.x.x.x', 'interface' => '0.0.0.0']
  */

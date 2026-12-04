@@ -37,9 +37,9 @@ final class AdminApiProxy
     /**
      * 异步转发 API 请求到 control。回调返回数据（false = 404）。
      *
-     * 同步短连接实现（与手动验证一致的方式）：admin 查询低频（人工刷新），
-     * 单次 8ms 阻塞可接受；AsyncTcpConnection 版在 Windows event 扩展下
-     * 存在连接建立时序问题（send 缓冲不冲刷），故用同步 socket。
+     * 同步短连接实现：admin 查询低频（人工刷新），
+     * 单次 8ms 阻塞可接受；AsyncTcpConnection 版存在连接建立时序问题
+     * （send 缓冲不冲刷），故用同步 socket。
      *
      * @param string $name
      * @param array<string, mixed> $args

@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace MediaServer\Utils;
 
 use Workerman\Connection\TcpConnection;
-use Workerman\Timer;
+use Workerman\Worker;
 
 /**
  * StreamRegistryControl 客户端（协议见 docs/multiprocess/06-registry-protocol.md）。
@@ -17,9 +17,8 @@ use Workerman\Timer;
  *
  * 连接策略：懒建连。用 fsockopen 同步建立连接（control 在本机，毫秒级），
  * 把已建立的 socket 交给 Workerman TcpConnection 管理读写。
- * 不用 AsyncTcpConnection——php_event 在 Windows 上对
- * STREAM_CLIENT_ASYNC_CONNECT socket 会持续触发虚假就绪事件，空转烧满 1 核。
- * control 不可达时 fsockopen 失败返回 null，调用方按失败处理，下次操作重试。
+ * 不用 AsyncTcpConnection——php_event 对 STREAM_CLIENT_ASYNC_CONNECT socket
+ * 会持续触发虚假就绪事件，空转烧满 1 核。control 不可达时 fsockopen 失败返回 null，调用方按失败处理，下次操作重试。
  * 运行中断线（control 重启）后 onClose 清引用，下次操作重新建连。
  */
 class StreamRegistryClient
@@ -69,6 +68,11 @@ class StreamRegistryClient
     private function conn(): ?TcpConnection
     {
         if ($this->conn !== null) return $this->conn;
+        $event = Worker::$globalEvent;
+        if ($event === null) {
+            fwrite(STDERR, "[registry-client] Workerman event loop not ready\n");
+            return null;
+        }
         $this->ensureTimer();
 
         $remote = str_replace(['tcp://', 'unix://'], '', $this->addr);
@@ -87,7 +91,7 @@ class StreamRegistryClient
             return null;
         }
 
-        $conn = new TcpConnection($socket, $remote);
+        $conn = new TcpConnection($event, $socket, $remote);
         $conn->protocol = '\Workerman\Protocols\Text';   // 行分隔 JSON
         $conn->onMessage = function (TcpConnection $c, string $line) {
             $msg = json_decode(trim($line), true);
@@ -245,7 +249,12 @@ class StreamRegistryClient
     {
         if ($this->timerStarted) return;
         $this->timerStarted = true;
-        Timer::add(0.5, function () {
+        $event = Worker::$globalEvent;
+        if ($event === null) {
+            $this->timerStarted = false;
+            return;
+        }
+        $event->repeat(0.5, function () {
             $now = microtime(true);
             foreach ($this->pendingTimeout as $mid => $deadline) {
                 if ($now >= $deadline) {

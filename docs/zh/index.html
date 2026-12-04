@@ -37,7 +37,7 @@
   "name": "PHP Media Server",
   "alternateName": "PHP 流媒体服务器",
   "applicationCategory": "MultimediaApplication",
-  "operatingSystem": "Windows, Linux, macOS",
+  "operatingSystem": "Linux, WSL",
   "description": "基于 Workerman 的纯 PHP 流媒体服务器：RTMP / HTTP-FLV 推流接入，RTMP / HTTP-FLV / WS-FLV 播放，fMP4 录像与按毫秒指定时间回放，内置中英双语管理后台。",
   "url": "https://wy3.github.io/media-server/zh/",
   "codeRepository": "https://github.com/wy3/media-server",
@@ -274,7 +274,7 @@
       <header class="section-head reveal">
         <p class="kicker">部署</p>
         <h2>多 worker 架构</h2>
-        <p class="section-sub">Linux / WSL 使用 Workerman 原生 worker，通过 count + reusePort 增加并发处理能力；Windows 仅作为开发入口。</p>
+        <p class="section-sub">Linux / WSL 使用 Workerman 原生 worker，通过 count + reusePort 增加并发处理能力；部署与开发均使用 <code>start.php</code>。</p>
       </header>
       <div class="arch-diagram reveal" role="img" aria-label="多 worker 媒体服务器架构：左侧多个 ingest，中间上方 control/admin、下方共享内存与 record，右侧多个 play">
         <svg viewBox="0 0 1120 430" xmlns="http://www.w3.org/2000/svg">
@@ -340,10 +340,10 @@
       </div>
       <div class="steps reveal" style="margin-top:18px">
         <article class="step"><span class="step-num">1</span><div class="step-body"><h3>Linux / WSL 启动</h3><div class="code"><button class="copy" type="button">复制</button><pre><code>php start.php start</code></pre></div><p class="step-note">同时支持 stop / restart / status；扩容通过 worker count + reusePort。</p></div></article>
-        <article class="step"><span class="step-num">2</span><div class="step-body"><h3>Windows 开发启动</h3><div class="code"><button class="copy" type="button">复制</button><pre><code>php start_windows.php</code></pre></div><p class="step-note">仅用于本地开发/联调，通过 proc_open 拉起多个 worker.php 进程。</p></div></article>
+        <article class="step"><span class="step-num">2</span><div class="step-body"><h3>直播推拉验证</h3><div class="code"><button class="copy" type="button">复制</button><pre><code>curl -N http://127.0.0.1:18080/live/stream.flv</code></pre></div><p class="step-note">HTTP-FLV 与 RTMP 推拉共用 <code>start.php</code> 入口。</p></div></article>
       </div>
       <div class="cards reveal" style="margin-top:18px">
-        <article class="card"><h3>依赖</h3><p>PHP 8.2+、ext-json、ext-shmop、workerman/workerman ^4.1、evenement/evenement ^3.0、apix/log ^1.2。推流与 E2E 需要 ffmpeg / ffprobe；后台为原生 JS，无 Node 构建步骤。</p></article>
+        <article class="card"><h3>依赖</h3><p>PHP 8.2+、ext-json、ext-shmop、workerman/workerman ^5.2、evenement/evenement ^3.0、apix/log ^1.2。推流与 E2E 需要 ffmpeg / ffprobe；后台为原生 JS，无 Node 构建步骤。</p></article>
         <article class="card"><h3>配置</h3><p>在 <code>start.php</code> 中修改 <code>ServerConfig</code>，也可用 MP_INGEST_COUNT、MP_PLAY_COUNT、MP_*_PORT、MP_REGISTRY_*、MP_SHM_* 与 MP_MEMORY_LIMIT 环境变量覆盖。</p></article>
         <article class="card"><h3>后台增强</h3><p>直播管理新增实时码率和流详情；流关闭后清理 control 缓存；播放数按路径统计；直播预览始终使用播放端口。</p></article>
         <article class="card"><h3>运行修复</h3><p>getSettings 与 listRecordFiles 改由 admin 本地处理；进程入口补齐 Worker::runAll；admin 只提供静态后台，play 只提供 FLV。</p></article>
