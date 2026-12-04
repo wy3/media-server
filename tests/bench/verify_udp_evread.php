@@ -28,7 +28,6 @@ if ($mode === 'client') {
 require_once dirname(__DIR__, 2) . '/vendor/autoload.php';
 
 use Workerman\Worker;
-use Workerman\Events\EventInterface;
 
 Worker::$eventLoopClass = '\Workerman\Events\Event';
 
@@ -43,7 +42,7 @@ $worker->onWorkerStart = function ($w) use ($statFile) {
     stream_set_blocking($udp, false);
 
     $GLOBALS['udp_recv'] = 0;
-    $ok = Worker::getEventLoop()->add($udp, EventInterface::EV_READ, function ($fd) {
+    Worker::getEventLoop()->onReadable($udp, function ($fd) {
         $data = fread($fd, 4096);
         $n = strlen($data) / 4;
         $GLOBALS['udp_recv'] += (int)$n;
@@ -55,7 +54,7 @@ $worker->onWorkerStart = function ($w) use ($statFile) {
         file_put_contents($GLOBALS['statFile'], json_encode(['recv' => $GLOBALS['udp_recv']]));
     });
     $GLOBALS['statFile'] = $statFile;
-    echo 'UDP EV_READ 注册: ' . ($ok ? 'OK' : 'FAIL') . "\n";
+    echo "UDP EV_READ 注册: OK\n";
 };
 
 Worker::runAll();

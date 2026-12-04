@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 /**
- * shmop 基础能力验证（Windows）。
+ * shmop 基础能力验证。
  *
  * 验证点：
  *   1. shmop_open 创建 / 附加

@@ -57,7 +57,6 @@ if (!function_exists('bind_worker_cpu')) {
     function bind_worker_cpu(int $workerId, int $offset = 0): void
     {
         if (getenv('MP_CPU_AFFINITY') !== '1') return;
-        if (PHP_OS_FAMILY === 'Windows') return;
         if (!function_exists('shell_exec')) return;
 
         $cores = physical_cpu_cores();

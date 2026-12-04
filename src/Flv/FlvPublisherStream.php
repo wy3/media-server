@@ -135,12 +135,12 @@ class FlvPublisherStream extends EventEmitter implements PublishStreamInterface
         $this->input = $input;
         $this->publishPath = $path;
         $this->startTimestamp = timestamp();
+        $this->buffer = new BinaryStream();
         if ($input instanceof EventEmitter) {
             $input->on('data', [$this, 'onStreamData']);
             $input->on('error', [$this, 'onStreamError']);
             $input->on('close', [$this, 'onStreamClose']);
         }
-        $this->buffer = new BinaryStream();
     }
 
 

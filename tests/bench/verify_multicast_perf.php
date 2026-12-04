@@ -21,7 +21,7 @@ declare(strict_types=1);
 $mode = $argv[1] ?? 'send_bench';
 $group = '239.183.77.99';
 $port = 12992;
-$iface = PHP_OS_FAMILY === 'Windows' ? 0 : '127.0.0.1';
+$iface = '127.0.0.1';
 
 function makeSender(): Socket
 {
@@ -29,9 +29,7 @@ function makeSender(): Socket
     $s = socket_create(AF_INET, SOCK_DGRAM, SOL_UDP);
     socket_set_option($s, IPPROTO_IP, IP_MULTICAST_TTL, 1);
     socket_set_option($s, IPPROTO_IP, IP_MULTICAST_LOOP, 1);
-    if (PHP_OS_FAMILY !== 'Windows') {
-        socket_set_option($s, IPPROTO_IP, IP_MULTICAST_IF, $iface);
-    }
+    socket_set_option($s, IPPROTO_IP, IP_MULTICAST_IF, $iface);
     return $s;
 }
 

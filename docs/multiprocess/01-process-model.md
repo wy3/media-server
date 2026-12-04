@@ -5,7 +5,6 @@
 | 约束 | 决策 |
 |---|---|
 | **RTMP 端口** | 单一 1935，Linux 用 `SO_REUSEPORT` 多进程共享 |
-| **Windows** | 开发/测试模式，使用 `php start_windows.php` 启动独立 worker.php 进程 |
 | **推流/播放** | **分成两个独立的进程池** |
 | **录像** | 不丢帧，独立进程 |
 | **跨机器扩展** | 暂不考虑 |
@@ -253,65 +252,6 @@ function shmKeyForPath(string $path): int
 | 避免并发写同一磁盘互相拖慢 | 进程越少越好 |
 
 **权衡**：按路数决定。如果磁盘是瓶颈，加进程数反而恶化——应换更快的盘或做 RAID。
-
-### 5.4 ⚠️ Windows 默认事件循环在约 253 连接后卡死
-
-Windows 下 `select()` 的 `FD_SETSIZE` 只有 64（Workerman 扩到 256）。
-**实测：200 路正常，300 路整个进程卡死** —— 连 HTTP 管理 API 都不响应。
-
-```
-档位 200: svc=25.1%  active=200/200    ✅
-档位 300: svc=40.4%  active=-1/300     ❌ 事件循环停摆
-```
-
-**失效方式是「卡死」而不是「拒绝连接」**，运维看到进程活着但服务已完全不可用。
-这种方式比降低功能危险得多。
-
-#### 解决办法：装 `event` 扩展（已实测）
-
-Windows 有可用的 libevent 绑定 —— **`event` 3.2.0**（不是 `ev`，`ev` 在 Windows
-上监视 socket 会报 `WSAENOTSOCK`）：
-
-```ini
-; php.ini —— 顺序不能反，event 直接链接 php_sockets.dll
-extension=sockets
-extension=event
-```
-
-```php
-// start.php
-\Workerman\Worker::$eventLoopClass = '\Workerman\Events\Event';
-```
-
-实测对比（1080p30 4096kb/s，每档 40 秒）：
-
-| 目标 | `select` | `event` |
-|---|---|---|
-| 100 路 | ✅ 100% 保持 | ✅ 100% 保持 |
-| 200 路 | ✅ 100% 保持 | ✅ 100% 保持 |
-| 300 路 | ❌ **卡死** | ✅ 100% 保持 |
-| 600 路 | ❌ | ✅ 100% 保持 |
-| 800 路 | ❌ | ✅ 100% 保持 |
-| **1000 路** | ❌ | ✅ **100% 保持，CPU 102%** |
-| **1200 路（推流）** | ❌ | ✅ **100% 保持，CPU 103%** |
-
-因此 Windows 的容量结论：
-
-| 部署 | 实际上限 |
-|---|---|
-| Windows（默认 `select`） | **约 200 路**，超过就卡死 |
-| **Windows + `event`** | **拉流 1000 路 / 推流 1200 路** |
-| Linux 多进程（epoll） | 无此限制，按 CPU 与 fd 上限 |
-
-**代价**：需要多装 `php_event.dll` + `pthreadVC2.dll` 两个文件，
-并额外启用 `sockets` 扩展。如果部署环境可选，**优先 Linux**——epoll 本来就没这问题。
-
-## 6. Windows 开发入口
-
-Windows 本地开发/测试使用 `php start_windows.php`。
-
-该入口通过 `proc_open` 分别拉起 control / admin / ingest / play / record 的 `worker.php` 进程，
-使用独立进程而不是 Workerman 原生多 worker。它只用于开发联调，不作为生产部署方式。
 
 ### 6.1 避免代码分叉：FrameBus 抽象
 

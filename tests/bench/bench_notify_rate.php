@@ -18,7 +18,7 @@ stream_set_blocking($rx, false);
 $rxSock = socket_import_stream($rx);
 socket_set_option($rxSock, IPPROTO_IP, MCAST_JOIN_GROUP, [
     'group' => $group,
-    'interface' => PHP_OS_FAMILY === 'Windows' ? 0 : '127.0.0.1',
+    'interface' => '127.0.0.1',
 ]);
 
 // 发送端

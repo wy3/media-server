@@ -11,7 +11,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/../../vendor/autoload.php';
 
-$ext = PHP_OS_FAMILY === 'Windows' ? 'D:\php-8.4.25-nts-Win32-vs17-x64\ext' : '';
+$ext = extension_loaded('shmop') ? '' : (getenv('PHP_EXT_DIR') ?: '');
 if (!extension_loaded('shmop')) {
     echo "需要 -d extension=shmop（php -d extension_dir=... -d extension=shmop）\n";
     exit(1);

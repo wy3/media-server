@@ -7,7 +7,7 @@
 - Windows
 - `shmop` / `sockets` 需显式 `-d extension=` 加载
 
-> **Linux 数据缺失**：开发机无 Linux 环境，POSIX 侧行为均未验证。
+> 本节记录数据产生时的历史环境。当前版本已升级到 Workerman 5.2，并在 Linux / WSL（PHP 8.3.6）下完成启动与推拉流 E2E 验证。
 
 ## A.1 共享内存扇出
 

@@ -20,16 +20,15 @@ use Workerman\Protocols\Websocket;
 class PlayHttpServer extends HttpWMServer
 {
 
-    public function onWebsocketRequest(TcpConnection $connection, string $headerData): void
+    public function onWebsocketRequest(TcpConnection $connection, Request $headerData): void
     {
-        $request = new Request($headerData);
-        $request->connection = $connection;
+        $headerData->connection = $connection;
         //ignore connection message
         $connection->onMessage = null;
-        if ($this->findFlv($request, $request->path())) {
+        if ($this->findFlv($headerData, $headerData->path())) {
             return;
         }
-        $request->connection->close();
+        $connection->close();
     }
 
     public function getHandler(Request $request): void

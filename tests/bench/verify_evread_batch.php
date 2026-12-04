@@ -22,7 +22,6 @@ $phpCmd = '"' . PHP_BINARY . '" -d extension_dir=' . escapeshellarg($extDir)
     . ' -d extension=sockets -d extension=event';
 
 use Workerman\Worker;
-use Workerman\Events\EventInterface;
 
 $mode = $argv[1] ?? 'bench';
 
@@ -45,7 +44,7 @@ if ($mode === 'receiver') {
         $GLOBALS['packets'] = 0;
         $GLOBALS['maxPerCb'] = 0;
 
-        Worker::getEventLoop()->add($s, EventInterface::EV_READ, function ($fd) use ($s, $readMode) {
+        Worker::getEventLoop()->onReadable($s, function ($fd) use ($s, $readMode) {
             $GLOBALS['callbacks']++;
             $perCb = 0;
             do {
