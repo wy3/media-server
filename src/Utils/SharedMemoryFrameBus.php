@@ -143,7 +143,16 @@ class SharedMemoryFrameBus
             }
             if ($this->shm !== false) {
                 $this->createdByMe = 1;
-                $this->initHeader();
+                // 该 slot 之前被别的流用过（arena 槽位复用）：必须整槽重置，
+                // 否则残留的序列头/帧索引会让新流读到旧流的编码数据。
+                $magic = @shmop_read($this->shm, $this->slotOffset + self::OFF_MAGIC, 4);
+                $storedPath = '';
+                if ($magic === self::MAGIC) {
+                    $storedPath = rtrim((string)@shmop_read($this->shm, $this->slotOffset + self::OFF_PATH, 256), "\0");
+                }
+                if ($magic !== self::MAGIC || $storedPath !== $path) {
+                    $this->initHeader();
+                }
             }
         }
 
@@ -191,6 +200,17 @@ class SharedMemoryFrameBus
         shmop_write($this->shm, pack('N', 0), $b + self::OFF_FLAGS);
         shmop_write($this->shm, pack('J', 0), $b + self::OFF_DATA_WRITE);
         shmop_write($this->shm, pack('N', 0), $b + self::OFF_GOP_BROKEN);
+
+        // 清空序列头槽：arena 槽位会被不同流复用，残留的 avcC/hvcC 会被
+        // 新流误读成自己的序列头，导致不同编码的流串轨。
+        $blank = str_repeat("\0", self::SEQ_SLOT_SIZE);
+        for ($i = 0; $i < 4; $i++) {
+            shmop_write($this->shm, $blank, $b + self::HEADER_SIZE + $i * self::SEQ_SLOT_SIZE);
+        }
+        // 帧索引与 GOP 环也必须清零：旧帧的 seq/CRC 可能恰好与新流重合。
+        $frameZoneSize = $this->frameSlots * self::FRAME_HEAD + $this->gopBlocks * self::GOP_BLOCK;
+        $frameZone = str_repeat("\0", $frameZoneSize);
+        shmop_write($this->shm, $frameZone, $this->frameBase());
     }
 
     private function frameBase(): int
