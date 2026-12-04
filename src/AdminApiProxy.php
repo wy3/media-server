@@ -47,7 +47,7 @@ final class AdminApiProxy
      */
     public static function proxyAsync(string $name, array $args, callable $onData): void
     {
-        $reply = self::syncQuery($name);
+        $reply = self::syncQuery($name, $args);
         $onData($reply);
     }
 
@@ -90,11 +90,12 @@ final class AdminApiProxy
      *
      * @return mixed false = 未知 API / control 不可用
      */
-    private static function syncQuery(string $name): mixed
+    private static function syncQuery(string $name, array $args = []): mixed
     {
         $op = match ($name) {
             'listPushStream' => 'admin.list',
             'getServerStats', 'getPlayStreamCount' => 'admin.stats',
+            'admin.kick' => 'admin.kick',
             default => null,
         };
         if ($op === null) {
@@ -108,13 +109,14 @@ final class AdminApiProxy
             }
             return [
                 'publishCount' => 0, 'playCount' => 0, 'uptime' => 0,
-                'memory' => 0, 'memoryPeak' => 0, 'time' => time(),
+                'memory' => 0, 'memoryPeak' => 0, 'workerCount' => 0,
+                'publishBitrate' => 0, 'cpuPercent' => 0, 'playBitrate' => 0, 'nicInBps' => 0, 'nicOutBps' => 0, 'nicName' => '', 'nics' => [], 'time' => time(),
             ];
         }
         stream_set_timeout($sock, 3);
         fwrite($sock, json_encode(['mid' => 0, 'op' => 'hello', 'role' => 'admin']) . "\n");
         self::readLine($sock);   // hello ok（registry 可能先推送 notify.hello，直到读到 mid=0 回复）
-        fwrite($sock, json_encode(['mid' => 1, 'op' => $op]) . "\n");
+        fwrite($sock, json_encode(['mid' => 1, 'op' => $op] + $args) . "\n");
         $line = self::readLine($sock, 1);
         fclose($sock);
         $reply = $line !== null ? json_decode(trim($line), true) : null;
@@ -122,10 +124,17 @@ final class AdminApiProxy
             if ($name === 'listPushStream' || $name === 'getPlayStreamCount') {
                 return [];
             }
+            if ($name === 'admin.kick') {
+                return ['ok' => false, 'reason' => (string)($reply['reason'] ?? 'control unavailable')];
+            }
             return [
                 'publishCount' => 0, 'playCount' => 0, 'uptime' => 0,
-                'memory' => 0, 'memoryPeak' => 0, 'time' => time(),
+                'memory' => 0, 'memoryPeak' => 0, 'workerCount' => 0,
+                'publishBitrate' => 0, 'cpuPercent' => 0, 'playBitrate' => 0, 'nicInBps' => 0, 'nicOutBps' => 0, 'nicName' => '', 'nics' => [], 'time' => time(),
             ];
+        }
+        if ($name === 'admin.kick') {
+            return ['ok' => (bool)($reply['ok'] ?? false), 'reason' => (string)($reply['reason'] ?? '')];
         }
         if ($name === 'listPushStream') {
             if (!empty($reply['streams'])) {
@@ -137,11 +146,25 @@ final class AdminApiProxy
             );
         }
         // 聚合各进程上报的统计
-        $total = ['publishCount' => 0, 'playCount' => 0, 'memory' => 0, 'time' => time()];
+        $total = ['publishCount' => 0, 'playCount' => 0, 'memory' => 0, 'memoryPeak' => 0, 'time' => time(), 'startTime' => 0];
         $playCounts = [];
+        $workerCount = 0;
+        $publishBitrate = 0;
+        $playBitrate = 0;
         foreach ((array)($reply['stats'] ?? []) as $entry) {
+            $workerCount++;
             $d = is_array($entry['data'] ?? null) ? $entry['data'] : [];
-            if (($entry['role'] ?? '') === 'ingest') $total['publishCount'] += (int)($d['publishCount'] ?? 0);
+            $playBitrate += (int)($d['playBitrate'] ?? 0);
+            $start = (int)($d['startTime'] ?? 0);
+            if ($start > 0 && ($total['startTime'] === 0 || $start < $total['startTime'])) {
+                $total['startTime'] = $start;
+            }
+            if (($entry['role'] ?? '') === 'ingest') {
+                $total['publishCount'] += (int)($d['publishCount'] ?? 0);
+                foreach ((array)($d['streams'] ?? []) as $item) {
+                    $publishBitrate += (int)($item['bytesReadRate'] ?? 0);
+                }
+            }
             if (($entry['role'] ?? '') === 'play') {
                 $total['playCount'] += (int)($d['playCount'] ?? 0);
                 foreach ((array)($d['streams'] ?? []) as $item) {
@@ -152,7 +175,11 @@ final class AdminApiProxy
                 }
             }
             $total['memory'] += (int)($d['memory'] ?? 0);
+            $total['memoryPeak'] += (int)($d['memoryPeak'] ?? 0);
         }
+        $total['workerCount'] = $workerCount;
+        $total['publishBitrate'] = $publishBitrate;
+        $total['playBitrate'] = $playBitrate;
         if ($name === 'getPlayStreamCount') {
             $result = [];
             foreach ($playCounts as $path => $count) {
@@ -160,6 +187,10 @@ final class AdminApiProxy
             }
             return $result;
         }
-        return $total + ['memoryPeak' => 0, 'uptime' => 0];
+        $total['uptime'] = $total['startTime'] > 0
+            ? max(0, time() - $total['startTime'])
+            : 0;
+        return $total;
     }
 }
+

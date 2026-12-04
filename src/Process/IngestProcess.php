@@ -55,6 +55,9 @@ final class IngestProcess
                     'data' => [
                         'publishCount' => $stats['publishCount'],
                         'memory' => $stats['memory'],
+                        'memoryPeak' => $stats['memoryPeak'],
+                        'playBitrate' => $stats['playBitrate'],
+                        'startTime' => $stats['time'] - $stats['uptime'],
                         'streams' => MediaServer::listPushStream(),
                     ],
                 ]);

@@ -143,16 +143,10 @@ class SharedMemoryFrameBus
             }
             if ($this->shm !== false) {
                 $this->createdByMe = 1;
-                // 该 slot 之前被别的流用过（arena 槽位复用）：必须整槽重置，
-                // 否则残留的序列头/帧索引会让新流读到旧流的编码数据。
-                $magic = @shmop_read($this->shm, $this->slotOffset + self::OFF_MAGIC, 4);
-                $storedPath = '';
-                if ($magic === self::MAGIC) {
-                    $storedPath = rtrim((string)@shmop_read($this->shm, $this->slotOffset + self::OFF_PATH, 256), "\0");
-                }
-                if ($magic !== self::MAGIC || $storedPath !== $path) {
-                    $this->initHeader();
-                }
+                // 生产者每次打开 slot 都代表一次新的推流会话：无论 path 是否与上次相同，
+                // 都必须整槽重置。同 path 重推常见于换编码/分辨率（H264→H265），
+                // 若只看 path 是否变化就跳过清理，旧序列头/GOP 帧会残留并污染新流。
+                $this->initHeader();
             }
         }
 

@@ -22,6 +22,9 @@ final class AdminProcess
             \MediaServer\Recorder\RecorderManager::$recordPath = $recordPath;
             \MediaServer\MediaServer::enableAdminProxy($registryAddr);
             \MediaServer\Admin\AdminAuth::$startTime = timestamp();
+            \Workerman\Timer::add(2, static function (): void {
+                \MediaServer\Http\AdminHttpServer::pushMonitorSnapshot();
+            });
         };
         return $http;
     }

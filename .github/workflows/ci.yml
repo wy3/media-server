@@ -30,6 +30,22 @@ jobs:
           extensions: json, pdo_sqlite, pcntl, posix
           coverage: none
 
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install frontend deps
+        run: npm ci --prefix web
+
+      - name: Type-check and build admin frontend
+        run: |
+          npx --prefix web vue-tsc --noEmit -p web/tsconfig.json
+          npm run build --prefix web
+
+      - name: Check committed dist is up to date
+        run: git diff --exit-code -- public/admin
+
       - name: Validate composer.json
         run: composer validate --no-check-publish --strict
 

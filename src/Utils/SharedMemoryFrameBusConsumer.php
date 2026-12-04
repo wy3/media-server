@@ -434,6 +434,7 @@ class SharedMemoryFrameBusConsumer
             // 同步给 MediaServer：hasPublishStream 探测 arena 段、以及
             // addShmPublishStream 构造 ShmPublishStream 时从这里取 arena 槽位
             \MediaServer\MediaServer::setStreamShmLayout($path, $shm);
+        \MediaServer\MediaServer::addShmPublishStream($path);
         }
         $this->registerPath($path);
         $key = $this->segmentKey($path);
@@ -481,6 +482,7 @@ class SharedMemoryFrameBusConsumer
                 }
                 unset($this->streamShm[$path]);
                 \MediaServer\MediaServer::clearStreamShmLayout($path);
+                \MediaServer\MediaServer::clearShmPublishStream($path);
                 break;
 
             case 'notify.kick':
@@ -511,6 +513,7 @@ class SharedMemoryFrameBusConsumer
         }
 
         $deadline = microtime(true) + ServerConfig::$pollBudgetMs / 1000;
+        \MediaServer\MediaServer::pollShmPublishReady();
         $start = $this->pollCursor % $total;
         $processed = 0;
 

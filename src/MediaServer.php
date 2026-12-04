@@ -202,14 +202,122 @@ class MediaServer
         return $result;
     }
 
+    /**
+     * 整机 CPU 使用率，由 admin 进程直接采集 /proc/stat。
+     *
+     * /proc/stat 第一行为累计-jiffies：user nice system idle iowait irq softirq ...
+     * 使用率 = 1 - (idle+iowait 增量) / (全部字段增量)，单位单核百分比（0-100）。
+     * 静态状态保存上次采样；调用间隔决定窗口（admin 每 2s WS 快照）。
+     */
+    static public function collectSystemCpuStats(): int
+    {
+        static $prev = null;
+        $line = @fopen('/proc/stat', 'r');
+        if ($line === false) return 0;
+        $row = fgets($line);
+        fclose($line);
+        if ($row === false || !preg_match('/^cpu\s+(.+)$/', trim($row), $m)) return 0;
+        $fields = array_map('intval', preg_split('/\s+/', trim($m[1])));
+        $idle = ($fields[3] ?? 0) + ($fields[4] ?? 0);   // idle + iowait
+        $total = array_sum($fields);
+        $percent = 0;
+        if ($prev !== null) {
+            $totalDelta = $total - $prev['total'];
+            $idleDelta = $idle - $prev['idle'];
+            if ($totalDelta > 0) {
+                $percent = (int)round((1 - $idleDelta / $totalDelta) * 100);
+                $percent = max(0, min(100, $percent));
+            }
+        }
+        $prev = ['total' => $total, 'idle' => $idle];
+        return $percent;
+    }
+
+    /**
+     * 整机网卡速率（逐网卡），由 admin 进程直接采集：
+     * 网卡是整机口径，不该由 ingest/play 各自读一遍再聚合。
+     * 静态 $netPrev 保存上次采样，速率窗口取决于调用间隔（admin 每 2s WS 快照）。
+     *
+     * @return array{nics: list<array{name:string,inBps:int,outBps:int}>, nicName:string, nicInBps:int, nicOutBps:int}
+     */
+    static public function collectNetworkStats(): array
+    {
+        static $netPrev = [];   // 网卡名 => ['time'=>, 'in'=>, 'out'=>]
+        $now = microtime(true);
+
+        $nicTotals = [];
+        $netFile = @fopen('/proc/net/dev', 'r');
+        if ($netFile !== false) {
+            while (($line = fgets($netFile)) !== false) {
+                if (!str_contains($line, ':')) continue;
+                [$name, $vals] = explode(':', $line, 2);
+                $cols = preg_split('/\s+/', trim($vals));
+                $nicTotals[trim($name)] = [(int)($cols[0] ?? 0), (int)($cols[8] ?? 0)];
+            }
+            fclose($netFile);
+        }
+        $nics = [];
+        foreach ($nicTotals as $name => [$in, $out]) {
+            $inBps = 0;
+            $outBps = 0;
+            if (isset($netPrev[$name]) && $now > $netPrev[$name]['time']) {
+                $dt = $now - $netPrev[$name]['time'];
+                $inBps = (int)max(0, ($in - $netPrev[$name]['in']) / $dt);
+                $outBps = (int)max(0, ($out - $netPrev[$name]['out']) / $dt);
+            }
+            $netPrev[$name] = ['time' => $now, 'in' => $in, 'out' => $out];
+            $nics[] = ['name' => $name, 'inBps' => $inBps, 'outBps' => $outBps];
+        }
+        foreach (array_keys($netPrev) as $name) {
+            if (!isset($nicTotals[$name])) unset($netPrev[$name]);
+        }
+        $defaultNic = null;
+        foreach ($nics as $nic) {
+            if ($nic['name'] !== 'lo') { $defaultNic = $nic; break; }
+        }
+        $defaultNic ??= $nics[0] ?? ['name' => '', 'inBps' => 0, 'outBps' => 0];
+        return [
+            'nics' => $nics,
+            'nicName' => $defaultNic['name'],
+            'nicInBps' => $defaultNic['inBps'],
+            'nicOutBps' => $defaultNic['outBps'],
+        ];
+    }
+
     static public function getServerStats(): array
     {
+        static $cpuPrev = null;
+        $now = microtime(true);
+        $ru = getrusage();
+        $cpuTime = (float)$ru['ru_utime.tv_sec'] + (float)$ru['ru_utime.tv_usec'] / 1e6
+            + (float)$ru['ru_stime.tv_sec'] + (float)$ru['ru_stime.tv_usec'] / 1e6;
+        $cpuPercent = 0;
+        if ($cpuPrev !== null && $now > $cpuPrev['time']) {
+            $cpuPercent = (int)round(($cpuTime - $cpuPrev['cpu']) / ($now - $cpuPrev['time']) * 100);
+        }
+        $cpuPrev = ['time' => $now, 'cpu' => $cpuTime];
+
+        // 网卡带宽由 admin 进程统一采集（整机口径），见 collectNetworkStats()。
+        // 播放输出带宽：本进程所有 TCP 连接累计写出字节的差值
+        $written = 0;
+        foreach (\Workerman\Connection\TcpConnection::$connections as $conn) {
+            $written += (int)($conn->bytesWritten ?? 0);
+        }
+        static $writePrev = null;
+        $playBitrate = 0;
+        if ($writePrev !== null && $now > $writePrev['time']) {
+            $playBitrate = (int)max(0, ($written - $writePrev['bytes']) * 8 / ($now - $writePrev['time']));
+        }
+        $writePrev = ['time' => $now, 'bytes' => $written];
+
         return [
             'publishCount' => count(self::$publishStream),
             'playCount' => array_sum(array_map('count', self::$playerStream)),
             'uptime' => AdminAuth::$startTime > 0 ? max(0, intdiv(timestamp() - AdminAuth::$startTime, 1000)) : 0,
             'memory' => memory_get_usage(),
             'memoryPeak' => memory_get_peak_usage(),
+            'cpuPercent' => $cpuPercent,
+            'playBitrate' => $playBitrate,
             'time' => time(),
         ];
     }
@@ -398,6 +506,16 @@ class MediaServer
     static public function getPublishStream(string $path): PublishStreamInterface
     {
         return self::$publishStream[$path];
+    }
+
+    /**
+     * 消费进程（play/record）在流结束时清理缓存的 shm publisher。
+     * ShmPublishStream 缓存了序列头（avc/hevc/aac/meta），同 path 重推若不清理，
+     * 旧的序列头会污染新流（如 H264→H265 重推仍发旧 HEVC 头）。
+     */
+    static public function clearShmPublishStream(string $path): void
+    {
+        unset(self::$publishStream[$path]);
     }
 
     static protected function addPublishStream(PublishStreamInterface $stream): void

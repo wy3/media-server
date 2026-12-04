@@ -37,6 +37,10 @@ class FlvPlayStream extends EventEmitter implements PlayStreamInterface
 
     protected bool $closed = false;
 
+    private bool $enableAudio = true;
+    private bool $enableVideo = true;
+    private bool $enableGop = true;
+
     /**
      * FlvPlayStream constructor.
      * @param WMChunkStreamInterface $input
@@ -90,29 +94,32 @@ class FlvPlayStream extends EventEmitter implements PlayStreamInterface
 
     public function isEnableAudio(): bool
     {
-        return true;
+        return $this->enableAudio;
     }
 
     public function isEnableVideo(): bool
     {
-        return true;
+        return $this->enableVideo;
     }
 
     public function isEnableGop(): bool
     {
-        return true;
+        return $this->enableGop;
     }
 
     public function setEnableAudio(bool $status): void
     {
+        $this->enableAudio = $status;
     }
 
     public function setEnableVideo(bool $status): void
     {
+        $this->enableVideo = $status;
     }
 
     public function setEnableGop(bool $status): void
     {
+        $this->enableGop = $status;
     }
 
 
@@ -162,19 +169,22 @@ class FlvPlayStream extends EventEmitter implements PlayStreamInterface
                 $this->sendMetaDataFrame($metaDataFrame);
             }
         }
-        if ($publishStream->isAVCSequence()) {
-            $avcFrame = $publishStream->getAVCSequenceFrame();
-            if ($avcFrame !== null) {
-                $this->sendVideoFrame($avcFrame);
-            }
-        }
+        // AVC/HEVC 序列头互斥：一个流只有一种视频编码。
+        // 某些推流端（如 ffmpeg 的 Enhanced H.265）会同时留下 legacy AVC 序列头
+        // 和真实 HEVC 序列头；两个都发会让播放器先按 AVC 初始化解码器而失败。
+        // HEVC 优先，避免残留 AVC 头污染 H.265 流。
         if ($publishStream->isHEVCSequence()) {
             $hevcFrame = $publishStream->getHEVCSequenceFrame();
             if ($hevcFrame !== null) {
                 $this->sendVideoFrame($hevcFrame);
             }
+        } elseif ($publishStream->isAVCSequence()) {
+            $avcFrame = $publishStream->getAVCSequenceFrame();
+            if ($avcFrame !== null) {
+                $this->sendVideoFrame($avcFrame);
+            }
         }
-        if ($publishStream->isAACSequence()) {
+        if ($this->isEnableAudio() && $publishStream->isAACSequence()) {
             $aacFrame = $publishStream->getAACSequenceFrame();
             if ($aacFrame !== null) {
                 $this->sendAudioFrame($aacFrame);
@@ -192,7 +202,16 @@ class FlvPlayStream extends EventEmitter implements PlayStreamInterface
      */
     public function frameSend(MediaFrame $frame, ?PlayPackCache $playPackCache = null): PlayPackCache
     {
-        if ($playPackCache instanceof FlvPlayPackCache) {
+        // 按本连接的开关过滤帧。被过滤时返回空缓存，避免把数据发给禁用该轨的
+        // 播放端，也避免污染其他播放端的组包缓存链。
+        if (
+            ($frame->FRAME_TYPE === MediaFrame::AUDIO_FRAME && !$this->enableAudio)
+            || ($frame->FRAME_TYPE === MediaFrame::VIDEO_FRAME && !$this->enableVideo)
+        ) {
+            return new FlvPlayPackCache('');
+        }
+
+        if ($playPackCache instanceof FlvPlayPackCache && $playPackCache->chunks !== '') {
             $this->write($playPackCache->chunks);
             return $playPackCache;
         }

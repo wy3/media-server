@@ -7,6 +7,7 @@ namespace MediaServer\Http;
 use MediaServer\Admin\AdminAuth;
 use MediaServer\MediaServer;
 use MediaServer\Recorder\PlaybackServer;
+use Workerman\Connection\TcpConnection;
 use Workerman\Protocols\Http\Request;
 use Workerman\Protocols\Http\Response;
 
@@ -20,6 +21,86 @@ use Workerman\Protocols\Http\Response;
  */
 class AdminHttpServer extends HttpWMServer
 {
+    /** @var array<int, TcpConnection> 已鉴权的后台监控 WebSocket 连接 */
+    private static array $monitorClients = [];
+
+    /**
+     * 同端口 WebSocket 升级入口：后台监控推送通道。
+     *
+     * 连接后首条消息必须发送 {"token":"..."} 完成鉴权。
+     */
+    public function onWebsocketRequest(TcpConnection $connection, Request $request): void
+    {
+        if ($request->path() !== '/ws/admin') {
+            $connection->close();
+            return;
+        }
+        $connection->onMessage = function (TcpConnection $conn, string $data): void {
+            $msg = json_decode($data, true);
+            if (!is_array($msg) || !isset($msg['token']) || !AdminAuth::check((string)$msg['token'])) {
+                $conn->close();
+                return;
+            }
+            self::$monitorClients[$conn->id] = $conn;
+            $conn->onClose = static function (TcpConnection $c): void {
+                unset(self::$monitorClients[$c->id]);
+            };
+            $conn->send(json_encode(['type' => 'ready'], JSON_UNESCAPED_UNICODE));
+        };
+    }
+
+    /**
+     * 向已鉴权的监控连接推送一次完整快照。
+     */
+    public static function pushMonitorSnapshot(): void
+    {
+        if (self::$monitorClients === []) {
+            return;
+        }
+        // admin 进程没有本地流状态，统计必须从 control 聚合获取。
+        $stats = [];
+        $streams = [];
+        $playCounts = [];
+        MediaServer::adminApiProxyAsync('getServerStats', [], static function ($data) use (&$stats): void {
+            $stats = is_array($data) ? $data : [];
+        });
+        MediaServer::adminApiProxyAsync('listPushStream', [], static function ($data) use (&$streams): void {
+            $streams = is_array($data) ? $data : [];
+        });
+        MediaServer::adminApiProxyAsync('getPlayStreamCount', [], static function ($data) use (&$playCounts): void {
+            $playCounts = is_array($data) ? $data : [];
+        });
+        // 网卡、CPU 都是整机指标，由 admin 进程统一采集，覆盖 control 聚合结果
+        $stats = self::enrichWithSystemStats($stats);
+        $snapshot = [
+            'type' => 'snapshot',
+            'stats' => $stats,
+            'streams' => $streams,
+            'playCounts' => $playCounts,
+            'time' => time(),
+        ];
+        $payload = json_encode($snapshot, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+        foreach (self::$monitorClients as $conn) {
+            $conn->send($payload);
+        }
+    }
+
+    /**
+     * 合并整机指标（网卡、CPU）到 control 聚合的 stats：
+     * 这些是整机口径，由 admin 统一采集，覆盖各进程上报的对应字段。
+     *
+     * @param array<string, mixed> $stats
+     * @return array<string, mixed>
+     */
+    protected static function enrichWithSystemStats(array $stats): array
+    {
+        return array_merge(
+            $stats,
+            MediaServer::collectNetworkStats(),
+            ['cpuPercent' => MediaServer::collectSystemCpuStats()],
+        );
+    }
+
     public function getHandler(Request $request): void
     {
         $path = $request->path();
@@ -28,7 +109,17 @@ class AdminHttpServer extends HttpWMServer
             $this->handleApi($request);
             return;
         }
-        if ($path === '/admin' || $path === '/admin/') {
+        if ($path === '/admin' || $path === '/admin/' || strpos($path, '/admin/') === 0) {
+            if (strpos($path, '/admin/assets/') === 0) {
+                $asset = self::$publicPath . '/admin' . substr($path, strlen('/admin'));
+                if (is_file($asset)) {
+                    $request->connection->send((new Response())->withFile($asset));
+                    return;
+                }
+                $request->connection->send(new Response(404, [], '404 Not Found'));
+                return;
+            }
+            // Vue Router history 模式：其余 /admin/* 路由统一回退到入口页
             $this->sendAdminIndex($request);
             return;
         }
@@ -46,7 +137,6 @@ class AdminHttpServer extends HttpWMServer
     public function postHandler(Request $request): void
     {
         if ($request->path() === '/api') {
-            fwrite(STDERR, '[admin-http] POST /api role=' . (MediaServer::$processRole ?? 'null') . "\n");
             $this->handleApiPost($request);
             return;
         }
@@ -76,10 +166,13 @@ class AdminHttpServer extends HttpWMServer
         }
         // 注册表/统计类异步代理到 control；登录/设置/录像列表本地处理
         if (!self::isLocalApi($name)) {
-            MediaServer::adminApiProxyAsync($name, $args, function ($data) use ($request) {
+            MediaServer::adminApiProxyAsync($name, $args, function ($data) use ($request, $name) {
                 if ($data === false) {
                     $request->connection->send(new Response(404, [], '404 Not Found'));
                 } else {
+                    if ($name === 'getServerStats' && is_array($data)) {
+                        $data = self::enrichWithSystemStats($data);
+                    }
                     $request->connection->send(new Response(200, ['Content-Type' => 'application/json'], json_encode($data)));
                 }
             });
@@ -108,6 +201,10 @@ class AdminHttpServer extends HttpWMServer
         }
         $name = (string)($body['name'] ?? '');
         $args = $body['args'] ?? [];
+        if ($name === 'login' && is_array($args) && isset($args[0]) && is_array($args[0])) {
+            // 兼容旧前端把参数包成数组的调用方式：login({username, password})
+            $args = $args[0];
+        }
         if (!is_array($args)) {
             $args = [];
         }
@@ -115,14 +212,15 @@ class AdminHttpServer extends HttpWMServer
             $request->connection->send(new Response(401, ['Content-Type' => 'application/json'], json_encode(['code' => 401, 'msg' => 'Unauthorized'])));
             return ;
         }
-        fwrite(STDERR, '[admin-http] handleApiPost name=' . $name . "\n");
         // 注册表/统计类异步代理到 control；登录/设置/录像列表本地处理
         if (!self::isLocalApi($name)) {
-            fwrite(STDERR, "[admin-http] branch: proxy to control\n");
-            MediaServer::adminApiProxyAsync($name, $args, function ($data) use ($request) {
+            MediaServer::adminApiProxyAsync($name, $args, function ($data) use ($request, $name) {
                 if ($data === false) {
                     $request->connection->send(new Response(404, [], '404 Not Found'));
                 } else {
+                    if ($name === 'getServerStats' && is_array($data)) {
+                        $data = self::enrichWithSystemStats($data);
+                    }
                     $request->connection->send(new Response(200, ['Content-Type' => 'application/json'], json_encode($data)));
                 }
             });

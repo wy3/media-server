@@ -32,6 +32,18 @@ abstract class HttpWMServer extends Worker
 
     public function onWebsocketRequest(TcpConnection $connection, Request $request): void
     {
+        // 子类可覆盖实现；握手成功后协议变成 Websocket，onMessage 必须一并切换
+        $connection->onMessage = [$this, 'onWebsocketMessage'];
+    }
+
+    /**
+     * WebSocket 数据帧回调。
+     *
+     * @param TcpConnection $connection
+     * @param string $data
+     */
+    public function onWebsocketMessage(TcpConnection $connection, string $data): void
+    {
         // 子类可覆盖实现
     }
 
