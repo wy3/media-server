@@ -17,7 +17,7 @@
 declare(strict_types=1);
 
 const RTMP_URL = 'rtmp://127.0.0.1:1935';
-const PLAYBACK_BASE = getenv('MP_PLAYBACK_BASE') ?: 'http://127.0.0.1:18082/playback/';
+define('PLAYBACK_BASE', getenv('MP_PLAYBACK_BASE') ?: 'http://127.0.0.1:18082/playback/');
 const DB_FILE = __DIR__ . '/../record/recordings.db';
 const WORK_DIR = __DIR__ . '/tmp';
 
