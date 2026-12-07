@@ -47,5 +47,13 @@ export function useAdminData() {
     await api('admin.kick', { path })
   }
 
-  return { store, api, loadSettings, refreshDashboard, refreshLive, applySnapshot, records, kick }
+  async function setRecordEnabled(path: string, enabled: boolean): Promise<void> {
+    await api('adminRecordSet', { path, enabled })
+  }
+
+  async function recordSwitches(): Promise<Record<string, boolean>> {
+    return await api<Record<string, boolean>>('adminRecordList')
+  }
+
+  return { store, api, loadSettings, refreshDashboard, refreshLive, applySnapshot, records, kick, setRecordEnabled, recordSwitches }
 }

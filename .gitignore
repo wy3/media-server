@@ -26,3 +26,4 @@ composer.lock
 /tests/bench/results/
 /tests/bench/samples/
 /tests/bench/tools/
+workerman.log

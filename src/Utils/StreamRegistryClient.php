@@ -126,14 +126,24 @@ class StreamRegistryClient
     }
 
     /**
-     * 注册推送回调（notify.* 事件）。注册后角色变为 subscribe（冷启动收快照）。
+     * 显式设置连接角色（用于 record 进程：consumer->start() 内部会把 role 改为 subscribe，
+     * 需要在其后把 role 改回 record，以便 control 按角色分流 notify）。
+     */
+    public function setRole(string $role): void
+    {
+        $this->role = $role;
+    }
+
+    /**
+     * 注册推送回调（notify.* 事件）。
      *
      * @param callable(array<string, mixed>) $fn
+     * @param string|null $role 显式声明角色；null 时保持旧行为（subscribe）
      */
-    public function onNotify(callable $fn): void
+    public function onNotify(callable $fn, ?string $role = null): void
     {
         $this->notifyHandlers[] = $fn;
-        $this->role = 'subscribe';
+        $this->role = $role ?? 'subscribe';
     }
 
     /**
@@ -224,21 +234,18 @@ class StreamRegistryClient
             return;
         }
 
-        // 推送
+        // 推送：所有 notify.* 转发给已注册的回调（含 record 任务消息）
         $op = (string)($msg['op'] ?? '');
-        switch ($op) {
-            case 'notify.hello':
-                if ($this->helloHandler !== null) {
-                    ($this->helloHandler)(array_values(array_filter((array)($msg['paths'] ?? []))));
-                }
-                break;
-            case 'notify.publish':
-            case 'notify.unpublish':
-            case 'notify.kick':
-                foreach ($this->notifyHandlers as $fn) {
-                    $fn($msg);
-                }
-                break;
+        if ($op === 'notify.hello') {
+            if ($this->helloHandler !== null) {
+                ($this->helloHandler)(array_values(array_filter((array)($msg['paths'] ?? []))));
+            }
+            return;
+        }
+        if (str_starts_with($op, 'notify.')) {
+            foreach ($this->notifyHandlers as $fn) {
+                $fn($msg);
+            }
         }
     }
 

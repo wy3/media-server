@@ -15,6 +15,7 @@ require_once __DIR__ . '/src/functions.php';
 use MediaServer\Process\AdminProcess;
 use MediaServer\Process\ControlProcess;
 use MediaServer\Process\IngestProcess;
+use MediaServer\Process\PlaybackProcess;
 use MediaServer\Process\PlayProcess;
 use MediaServer\Process\RecordProcess;
 use MediaServer\ServerConfig;
@@ -25,7 +26,19 @@ if (extension_loaded('event')) {
     \Workerman\Worker::$eventLoopClass = '\Workerman\Events\Event';
 }
 
-$process = $argv[1] ?? '';
+// 多角色独立运行时，每个进程必须用独立 pid 文件，否则互相判为 already running。
+$pidFile = getenv('MP_WORKER_PID_FILE');
+if ($pidFile !== false && $pidFile !== '') {
+    \Workerman\Worker::$pidFile = $pidFile;
+}
+
+$process = (string)($argv[1] ?? '');
+// Workerman 把 argv[1] 当命令（start/stop/...），角色从 argv[2] 读。
+// 用法：php worker.php start <process> [args...]
+if (in_array($process, ['start', 'stop', 'restart', 'reload', 'status', 'connections'], true) && isset($argv[2])) {
+    array_shift($argv);
+    $process = (string)$argv[1];
+}
 
 switch ($process) {
     case 'ingest':
@@ -51,7 +64,8 @@ switch ($process) {
     case 'record':
         RecordProcess::run(
             $argv[2] ?? (__DIR__ . '/record'),
-            $argv[3] ?? ServerConfig::$registryClientAddr
+            $argv[3] ?? ServerConfig::$registryClientAddr,
+            (int)($argv[4] ?? 0)
         );
         break;
 
@@ -69,6 +83,14 @@ switch ($process) {
             $argv[5] ?? ServerConfig::$adminHttpHost,
             $argv[3] ?? (__DIR__ . '/record'),
             $argv[4] ?? ServerConfig::$registryClientAddr
+        );
+        break;
+
+    case 'playback':
+        PlaybackProcess::run(
+            (int)($argv[2] ?? ServerConfig::$playbackHttpPort),
+            $argv[3] ?? ServerConfig::$playbackHttpHost,
+            $argv[4] ?? (__DIR__ . '/record')
         );
         break;
 

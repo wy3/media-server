@@ -34,11 +34,19 @@ final class ServerConfig
     public static string $adminHttpHost = '0.0.0.0';
     public static int $adminHttpPort = 18099;
 
+    // ── 回放进程池（playback）──
+    public static string $playbackHttpHost = '0.0.0.0';
+    public static int $playbackHttpPort = 18082;
+    public static int $playbackCount = 2;
+
     // ── 注册中心进程（control）──
     public static string $registryHost = '0.0.0.0';
     public static int $registryPort = 18090;
     /** 各进程连接 control 的地址 */
     public static string $registryClientAddr = '127.0.0.1:18090';
+
+    /** 录像开关（control 创建录像任务、record worker 执行录像） */
+    public static bool $recordingEnabled = true;
 
     /** 单轮刷帧处理下一路流前的时间预算（毫秒，MP_POLL_BUDGET_MS） */
     public static float $pollBudgetMs = 4.0;
@@ -70,6 +78,9 @@ final class ServerConfig
             'MP_PLAY_HTTP_PORT' => &self::$playHttpPort,
             'MP_ADMIN_HTTP_HOST' => &self::$adminHttpHost,
             'MP_ADMIN_HTTP_PORT' => &self::$adminHttpPort,
+            'MP_PLAYBACK_HTTP_HOST' => &self::$playbackHttpHost,
+            'MP_PLAYBACK_HTTP_PORT' => &self::$playbackHttpPort,
+            'MP_PLAYBACK_COUNT' => &self::$playbackCount,
             'MP_REGISTRY_HOST' => &self::$registryHost,
             'MP_REGISTRY_PORT' => &self::$registryPort,
             'MP_REGISTRY_CLIENT_ADDR' => &self::$registryClientAddr,

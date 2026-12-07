@@ -6,18 +6,17 @@ namespace MediaServer\Http;
 
 use MediaServer\Admin\AdminAuth;
 use MediaServer\MediaServer;
-use MediaServer\Recorder\PlaybackServer;
 use Workerman\Connection\TcpConnection;
 use Workerman\Protocols\Http\Request;
 use Workerman\Protocols\Http\Response;
 
 /**
- * admin 进程的 HTTP 入口：管理后台 + /api + 录像回放。
+ * admin 进程的 HTTP 入口：管理后台 + /api。
  *
  * /api 在本进程处理：login/logout 本地（AdminAuth 进程内会话）；
  * 注册表/统计类异步代理到 control（AdminApiProxy）。
- * 录像回放（/playback/）本进程处理：持有 record 目录与 recordings.db。
  * 无直播流状态：拒绝推流与直播播放请求。
+ * 录像回放已移到独立 playback 进程池。
  */
 class AdminHttpServer extends HttpWMServer
 {
@@ -123,11 +122,7 @@ class AdminHttpServer extends HttpWMServer
             $this->sendAdminIndex($request);
             return;
         }
-        // 录像回放（admin 进程持有 record 目录与 recordings.db 索引）
-        if (strpos($path, '/playback/') === 0) {
-            PlaybackServer::handlePlaybackRequest($request, substr($path, strlen('/playback/')));
-            return;
-        }
+        // 录像回放已移到独立 playback 进程池（端口 MP_PLAYBACK_HTTP_PORT）
         if ($this->findStaticFile($request, $path)) {
             return;
         }

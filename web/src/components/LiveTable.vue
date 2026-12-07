@@ -3,15 +3,14 @@ import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { StreamInfo } from '@/types'
 import { useAdminData } from '@/composables/useAdminData'
-import { useAdminStore } from '@/stores/admin'
 import { formatBytes, formatBitrate, formatDuration } from '@/utils/format'
 
 const emit = defineEmits<{ preview: [stream: StreamInfo]; detail: [path: string] }>()
 const props = defineProps<{ streams: StreamInfo[]; playCountMap: Record<string, number> }>()
 const { t } = useI18n()
-const { api, refreshLive, kick } = useAdminData()
-const store = useAdminStore()
+const { refreshLive, kick, setRecordEnabled, recordSwitches } = useAdminData()
 const error = ref('')
+const switches = ref<Record<string, boolean>>({})
 
 const rows = computed(() => props.streams)
 function codec(st: StreamInfo): string {
@@ -24,6 +23,25 @@ async function remove(path: string): Promise<void> {
     await refreshLive()
   } catch (e) {
     error.value = t('live.kickFailed', { msg: (e as Error).message })
+  }
+}
+
+async function loadSwitches(): Promise<void> {
+  try { switches.value = await recordSwitches() } catch { switches.value = {} }
+}
+void loadSwitches()
+
+function recordEnabled(path: string): boolean {
+  return switches.value[path] !== false
+}
+
+async function toggleRecord(path: string): Promise<void> {
+  const enabled = !recordEnabled(path)
+  try {
+    await setRecordEnabled(path, enabled)
+    switches.value = { ...switches.value, [path]: enabled }
+  } catch (e) {
+    error.value = t('live.recordSwitchFailed', { msg: (e as Error).message })
   }
 }
 onBeforeUnmount(() => {})
@@ -52,6 +70,9 @@ onBeforeUnmount(() => {})
           <td>
             <button class="btn sm" @click="emit('preview', st)">{{ t('action.preview') }}</button>
             <button class="btn sm" @click="emit('detail', st.publishStreamPath)">{{ t('table.details') }}</button>
+            <button class="btn sm" :class="recordEnabled(st.publishStreamPath) ? 'danger' : 'primary'" @click="toggleRecord(st.publishStreamPath)">
+              {{ recordEnabled(st.publishStreamPath) ? t('action.recordOff') : t('action.recordOn') }}
+            </button>
             <button class="btn sm danger" @click="remove(st.publishStreamPath)">{{ t('action.kick') }}</button>
           </td>
         </tr>

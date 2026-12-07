@@ -74118,3 +74118,23 @@ Stack trace:
 2026-12-07 02:51:09 pid:1988342 Workerman[start.php] stopping
 2026-12-07 02:51:09 pid:1988342 Workerman[start.php] has been stopped
 2026-12-07 02:51:09 pid:1988397 Workerman[start.php] stop success
+2026-12-07 07:43:43 pid:331 Workerman[worker.php] start in DEBUG mode
+2026-12-07 07:43:43 pid:329 Workerman[worker.php] start in DEBUG mode
+2026-12-07 07:43:43 pid:327 Workerman[worker.php] start in DEBUG mode
+2026-12-07 07:43:43 pid:333 Workerman[worker.php] start in DEBUG mode
+2026-12-07 07:43:43 pid:325 Workerman[worker.php] start in DEBUG mode
+2026-12-07 07:44:36 pid:325 Workerman[worker.php] received signal SIGHUP
+2026-12-07 07:44:36 pid:333 Workerman[worker.php] received signal SIGHUP
+2026-12-07 07:44:36 pid:327 Workerman[worker.php] received signal SIGHUP
+2026-12-07 07:44:36 pid:329 Workerman[worker.php] received signal SIGHUP
+2026-12-07 07:44:36 pid:331 Workerman[worker.php] received signal SIGHUP
+2026-12-07 07:44:36 pid:325 Workerman[worker.php] stopping
+2026-12-07 07:44:36 pid:333 Workerman[worker.php] stopping
+2026-12-07 07:44:36 pid:327 Workerman[worker.php] stopping
+2026-12-07 07:44:36 pid:329 Workerman[worker.php] stopping
+2026-12-07 07:44:36 pid:331 Workerman[worker.php] stopping
+2026-12-07 07:44:36 pid:329 Workerman[worker.php] has been stopped
+2026-12-07 07:44:36 pid:327 Workerman[worker.php] has been stopped
+2026-12-07 07:44:36 pid:325 Workerman[worker.php] has been stopped
+2026-12-07 07:44:36 pid:333 Workerman[worker.php] has been stopped
+2026-12-07 07:44:36 pid:331 Workerman[worker.php] has been stopped

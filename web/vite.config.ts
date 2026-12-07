@@ -16,6 +16,7 @@ export default defineConfig({
   server: {
     proxy: {
       '/api': 'http://127.0.0.1:18099',
+      '/playback': 'http://127.0.0.1:18082',
       '/ws': {
         target: 'ws://127.0.0.1:18099',
         ws: true,

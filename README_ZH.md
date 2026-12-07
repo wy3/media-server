@@ -42,7 +42,7 @@
 - 编解码支持：H.264 / H.265（HEVC）视频、AAC 音频
 - H.265 支持 Enhanced RTMP（`codecId=0` + `hvc1` FourCC）与旧版 `codecId=12` 两种封装。FourCC 是 Enhanced RTMP 中标识视频编码的四字符代码。
 
-### 录像
+### 录像（实验性）
 
 - H.264/AAC、H.265/AAC 实时封装为 fMP4（`ftyp + moov + moof/mdat`）
 - 按关键帧边界切分片（`fragmentDurationMs`，默认 2000 ms）
@@ -51,7 +51,9 @@
 - 每个分段自带完整 `moov`，可单独播放，也可被 `ffprobe` / 浏览器直接解析
 - 分段索引存于 SQLite（`recordings.db`，WAL 模式），支持按推流路径检索
 
-### 指定时间回放
+### Time-range playback (experimental)
+
+回放运行在独立的 playback 进程池，默认端口 18082，与管理后台分离。慢客户端不会影响管理后台或直播分发。
 
 - `GET /playback/{publishPath}?start={毫秒}&end={毫秒}`
 - `start` / `end` 为毫秒墙钟时间戳；省略 `end` 表示播放到末尾
@@ -94,9 +96,12 @@ php start.php
 | 拉流 RTMP | `$playRtmpHost` / `$playRtmpPort` | `0.0.0.0:1936` |
 | 拉流 HTTP-FLV / WS-FLV | `$playHttpHost` / `$playHttpPort` | `0.0.0.0:18080` |
 | 管理后台 | `$adminHttpHost` / `$adminHttpPort` | `0.0.0.0:18099` |
+| 录像回放 | `$playbackHttpHost` / `$playbackHttpPort` | `0.0.0.0:18082` |
 | 注册中心 | `$registryHost` / `$registryPort` | `0.0.0.0:18090` |
 
-推流与拉流各自独立监听。`$ingestCount` / `$playCount` / `$recordCount` 控制 worker 数；环境变量 `MP_INGEST_*_PORT` / `MP_PLAY_*_PORT` 可覆盖监听端口。
+推流与拉流各自独立监听。`$ingestCount` / `$playCount` / `$recordCount` / `$playbackCount` 控制 worker 数；环境变量 `MP_INGEST_*_PORT` / `MP_PLAY_*_PORT` / `MP_PLAYBACK_*_PORT` 可覆盖监听端口。
+
+录像回放运行在独立的 playback 进程池，地址为 `http://<host>:18082/playback/<app>/<stream>?start=<毫秒>&end=<毫秒>`；管理后台不处理回放请求。
 
 ### 推流
 
@@ -177,10 +182,10 @@ record/
 
 - 推流路径会安全化为目录名，例如 `/live/stream` → `live_stream`
 - `recordings.db` 保存每段的起止墙钟时间、时长与编码元数据
-- 回放请求在服务端完成切片与重封装：
+- 回放请求由独立 playback 进程池处理，在服务端完成切片与重封装：
 
 ```http
-GET /playback/live/stream?start=1788165249473&end=1788165554005
+GET http://127.0.0.1:18082/playback/live/stream?start=1788165249473&end=1788165554005
 ```
 
 响应为带 `Content-Length` 的 `video/mp4`，可直接赋给 `<video src>`。
@@ -208,12 +213,16 @@ X-Auth-Token: <token>
 | `listRecordFiles` | 录像分段列表，可按路径过滤 | `[path?]` |
 | `getPlayStreamCount` | 各路径的播放连接数 | `[path?]` |
 | `getSettings` | 当前配置（不含敏感信息） | `[]` |
+| `adminRecordSet` | 设置某路流的录像开关 | `[{path, enabled}]` |
+| `adminRecordList` | 列出所有显式录像开关 | `[]` |
+
+录像任务由 control 统一分配，同一路流同一时间只有一个录像执行者；任务带会话标识和版本，执行进程故障时会重新分配。按流录像开关状态持久化在 SQLite，服务重启后保留。
 
 只读调用也支持 `GET /api?name=...&args=[...]`。
 
 ## 性能基准
 
-服务按功能拆分为多个单用途进程（control / ingest / play / admin，录像可选），
+服务按功能拆分为多个单用途进程（control / ingest / play / record / admin / playback），
 通过增加 play 或 ingest 进程提升并发能力。
 
 **测试条件**：AMD Ryzen 9 9900X（12C/24T）、WSL2（Ubuntu 24.04 /
@@ -305,6 +314,12 @@ php tests/playback_e2e.php aonly      # 只运行名称匹配的用例
 
 用例为数据驱动，新增场景只需在 `tests/playback_e2e.php` 的 `$CASES` 中加一项。每个用例会清理旧录像、用 ffmpeg 推流、等待分段写入文件、发起回放请求，再用 `ffprobe` 校验轨道与时长、用 `ffmpeg` 做全量解码校验。
 
+**录像流程 E2E 测试**（验证 control 任务分配与按流录像开关）：
+
+```bash
+php tests/record_flow_e2e.php
+```
+
 CI 在 GitHub Actions 上对 PHP 8.2 / 8.3 / 8.4 执行语法检查与冒烟测试。
 
 ## 目录结构
@@ -319,9 +334,9 @@ src/
 ├── Recorder/     fMP4 封装与录像、回放切片、MP4 解析、SQLite 索引
 ├── Rtmp/         RTMP 协议处理
 └── Utils/        二进制/HTTP/WS 流工具
-public/admin/     管理后台 SPA（原生 JS，i18n.js 提供中英文词典）
+public/admin/     管理后台 SPA（Vue 3 构建产物，静态文件）
 packages/         vendored SabreAMF
-tests/            回放 E2E 测试
+tests/            回放与录像流程 E2E 测试
 tests/bench/      性能基准测试套件（流程 + 脚本 + 结果）
 docs/screenshots/ README 使用的管理后台截图
 docs/multiprocess/ 多进程架构设计文档（按主题分册）
@@ -333,7 +348,8 @@ record/           录像输出目录（已 git 忽略）
 - 仅支持 H.264 / H.265（HEVC）+ AAC 编码流，其它编码可能无法正常工作
 - 浏览器播放 H.265 依赖操作系统的 HEVC 解码能力：Windows 需安装「HEVC 视频扩展」，macOS / iOS Safari 原生支持，Chrome / Edge 走系统硬解；未安装时画面会静默黑屏（无报错），建议后台用 `video.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"')` 预检
 - H.265 推流在 FFmpeg 6.x 下走 legacy FLV `codecId=12` 即可；FFmpeg 7.x 仅在需要 Enhanced RTMP `hvc1` 封装时才必需
-- 多进程部署：control / ingest / play / admin / record 各为单用途 worker；增加 play worker 扩展拉流，增加 ingest worker 扩展推流
+- 多进程部署：control / ingest / play / record / admin / playback 各为单用途 worker；增加 play worker 扩展拉流，增加 ingest worker 扩展推流
+- 录像与指定时间回放为实验性功能（任务调度、按流开关、独立回放进程池），不参与上面的容量基准测试（基准测试关闭录像）
 - 时延测试方法精度有限（±30ms），仅能检测数量级劣化，不能用于精细对比
 - 推流过程中增删轨道未做处理（中途切换轨道会损坏当前分段）
 - 回放请求的样本表在内存中构建，超长时间范围建议限制 `end`，避免内存与耗时膨胀
