@@ -275,6 +275,14 @@ class SharedMemoryFrameBusConsumer
             return;
         }
 
+        // 播放端全部离开：清掉读进度。
+        // 否则下一个播放端接入时会沿用上一个播放端的 seq 起点，
+        // 与它自己的 GOP 回填重叠，表现为 PTS 重复 / 时间戳停滞。
+        $this->lastReadSeq = [];
+        $this->seqFed = [];
+        $this->gapWarned = [];
+        ShmPublishStream::$gopBackfilledSeq = [];
+
         $this->stopPollLoop();
     }
 
@@ -612,8 +620,12 @@ class SharedMemoryFrameBusConsumer
             $startFrom = $writeSeq;
             if (\MediaServer\MediaServer::hasPublishStream($path)) {
                 $pub = \MediaServer\MediaServer::getPublishStream($path);
-                if ($pub instanceof ShmPublishStream && $pub->gopLastSeq() > 0) {
-                    $startFrom = $pub->gopLastSeq();
+                if ($pub instanceof ShmPublishStream) {
+                    // 起点对齐到本进程最远的 GOP 回填位置，避免与回填重叠。
+                    $backfilled = ShmPublishStream::$gopBackfilledSeq[$path] ?? 0;
+                    if ($backfilled > 0) {
+                        $startFrom = $backfilled;
+                    }
                 }
             }
             $this->lastReadSeq[$key] = $startFrom;

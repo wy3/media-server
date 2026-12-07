@@ -42,6 +42,10 @@ final class RecordPublisherStub implements PublishStreamInterface
     public function getHEVCSequenceFrame(): ?VideoFrame { return null; }
     public function hasAudio(): bool { return $this->hasAudio; }
     public function hasVideo(): bool { return $this->hasVideo; }
-    public function getGopCacheQueue(): array { return []; }
+    public function getGopCacheQueue(int $fromSeq = 0, ?int &$lastSentSeq = null): array
+    {
+        $lastSentSeq = 0;
+        return [];
+    }
     public function getPublishStreamInfo(): array { return []; }
 }

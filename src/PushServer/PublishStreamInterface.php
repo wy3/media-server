@@ -62,9 +62,11 @@ interface PublishStreamInterface extends EventEmitterInterface
 
     /**
      * 获取gop
+     * @param int $fromSeq 调用方已发送到的 seq（0 = 从关键帧开始）
+     * @param int|null $lastSentSeq 输出：本次实际发到的 seq
      * @return MediaFrame[]
      */
-    public function getGopCacheQueue(): array;
+    public function getGopCacheQueue(int $fromSeq = 0, ?int &$lastSentSeq = null): array;
 
     public function getPublishStreamInfo(): array;
 

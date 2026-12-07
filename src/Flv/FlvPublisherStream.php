@@ -495,8 +495,11 @@ class FlvPublisherStream extends EventEmitter implements PublishStreamInterface
     {
         return $this->hasVideo;
     }
-    public function getGopCacheQueue(): array
+    public function getGopCacheQueue(int $fromSeq = 0, ?int &$lastSentSeq = null): array
     {
+        // 单进程 publisher 的 GOP 队列按帧保存、不带 seq 索引，
+        // 每次都返回完整队列，因此进度恒为 0（下次仍从队首开始）。
+        $lastSentSeq = 0;
         return $this->gopCacheQueue;
     }
 
