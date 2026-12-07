@@ -62,7 +62,27 @@ if (ServerConfig::$playCount > 0) {
     $playWorker->reusePort = true;
 }
 
+// record：录像池（无监听端口）；由 control 指派任务
+if (ServerConfig::$recordCount > 0) {
+    $recordWorker = \MediaServer\Process\RecordProcess::run(
+        __DIR__ . '/record',
+        ServerConfig::$registryClientAddr
+    );
+    $recordWorker->count = ServerConfig::$recordCount;
+}
+
 AdminProcess::run(ServerConfig::$adminHttpPort, ServerConfig::$adminHttpHost, __DIR__ . '/record', ServerConfig::$registryClientAddr);
+
+// playback：录像回放池（独立端口，只读索引与分段文件）
+if (ServerConfig::$playbackCount > 0) {
+    $playbackWorker = \MediaServer\Process\PlaybackProcess::run(
+        ServerConfig::$playbackHttpPort,
+        ServerConfig::$playbackHttpHost,
+        __DIR__ . '/record'
+    );
+    $playbackWorker->count = ServerConfig::$playbackCount;
+    $playbackWorker->reusePort = true;
+}
 
 // 唯一的 runAll
 Worker::runAll();

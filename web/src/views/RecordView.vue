@@ -27,12 +27,22 @@ function open(r: RecordFile): void {
   playUrl.value = ''
   error.value = ''
 }
+function playbackBase(): string {
+  const u = new URL(location.href)
+  // 直连模式：admin 默认 18099，回放池在 18082。
+  // 其他端口（含 80/443、vite dev）视为反向代理，保持同源由代理转发 /playback/。
+  if (u.port === '18099') u.port = '18082'
+  u.pathname = ''
+  u.search = ''
+  u.hash = ''
+  return u.origin
+}
+
 function play(): void {
   const s = new Date(start.value).getTime()
   const e = new Date(end.value).getTime()
   if (!s || !e || e <= s) { error.value = t('record.invalidRange'); return }
-  const base = location.protocol + '//' + location.host
-  playUrl.value = `${base}/playback/${encodeURIComponent(current.value?.path || '')}?start=${s}&end=${e}`
+  playUrl.value = `${playbackBase()}/playback/${encodeURIComponent(current.value?.path || '')}?start=${s}&end=${e}`
   if (video.value) { video.value.src = playUrl.value; void video.value.play().catch(() => { error.value = t('record.playerUnavailable') }) }
 }
 const rows = computed(() => list.value)

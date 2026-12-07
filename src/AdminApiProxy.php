@@ -96,6 +96,8 @@ final class AdminApiProxy
             'listPushStream' => 'admin.list',
             'getServerStats', 'getPlayStreamCount' => 'admin.stats',
             'admin.kick' => 'admin.kick',
+            'adminRecordSet' => 'admin.record.set',
+            'adminRecordList' => 'admin.record.list',
             default => null,
         };
         if ($op === null) {
@@ -127,6 +129,12 @@ final class AdminApiProxy
             if ($name === 'admin.kick') {
                 return ['ok' => false, 'reason' => (string)($reply['reason'] ?? 'control unavailable')];
             }
+            if ($name === 'adminRecordSet') {
+                return ['ok' => false, 'reason' => (string)($reply['reason'] ?? 'control unavailable')];
+            }
+            if ($name === 'adminRecordList') {
+                return [];
+            }
             return [
                 'publishCount' => 0, 'playCount' => 0, 'uptime' => 0,
                 'memory' => 0, 'memoryPeak' => 0, 'workerCount' => 0,
@@ -135,6 +143,17 @@ final class AdminApiProxy
         }
         if ($name === 'admin.kick') {
             return ['ok' => (bool)($reply['ok'] ?? false), 'reason' => (string)($reply['reason'] ?? '')];
+        }
+        if ($name === 'adminRecordSet') {
+            return [
+                'ok' => (bool)($reply['ok'] ?? false),
+                'path' => (string)($reply['path'] ?? ''),
+                'enabled' => (bool)($reply['enabled'] ?? false),
+                'taskState' => (string)($reply['taskState'] ?? ''),
+            ];
+        }
+        if ($name === 'adminRecordList') {
+            return (array)($reply['switches'] ?? []);
         }
         if ($name === 'listPushStream') {
             if (!empty($reply['streams'])) {

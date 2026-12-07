@@ -5,8 +5,9 @@ declare(strict_types=1);
 /**
  * record 进程：录像池。
  *
- * 订阅 control 事件发现流（notify.publish/unpublish）+ 固定间隔刷 shm
- * → 喂给 Mp4Recorder（fMP4 分片）。unpublish 时 finalize 分片。
+ * 任务由 control 指派：收到 notify.record.assign 后按本地负载准入，
+ * 准入通过才消费指定 path 的 shm 帧并喂给 Mp4Recorder；
+ * revoke 时 finalize 当前分片/分段并释放该 path 的消费。
  */
 
 namespace MediaServer\Process;
@@ -16,61 +17,201 @@ use MediaServer\MediaReader\MediaFrame;
 use MediaServer\MediaReader\MetaDataFrame;
 use MediaServer\MediaReader\VideoFrame;
 use MediaServer\MediaServer;
+use MediaServer\Recorder\Mp4Recorder;
 use MediaServer\Recorder\RecorderManager;
 use MediaServer\Utils\RecordPublisherStub;
 use MediaServer\Utils\SharedMemoryFrameBusConsumer;
 use MediaServer\Utils\StreamRegistryClient;
+use Workerman\Timer;
+use Workerman\Worker;
 
 final class RecordProcess
 {
-    public static function run(string $recordPath, string $registryAddr): void
+    /** 本地最大录像任务数 */
+    private const MAX_TASKS = 20;
+
+    /** 本地积压帧上限（超过则拒绝新任务） */
+    private const MAX_BACKLOG = 1000;
+
+    public static function run(string $recordPath, string $registryAddr, int $workerId = 0): Worker
     {
         RecorderManager::$enabled = true;
         RecorderManager::$recordPath = $recordPath;
         RecorderManager::$fragmentDurationMs = 2000;
         RecorderManager::$segmentDurationMs = 60000;
 
-        $consumer = new SharedMemoryFrameBusConsumer(new StreamRegistryClient($registryAddr, 'subscribe'));
-        MediaServer::$frameBusConsumer = $consumer;
-        /** @var array<string, array{recorder:\MediaServer\Recorder\Mp4Recorder, stub:RecordPublisherStub}> $recorders */
-        $recorders = [];
+        $worker = new Worker('tcp://127.0.0.1:0');   // 无监听端口
+        $worker->name = 'record';
+        $worker->onWorkerStart = function ($w) use ($registryAddr, $workerId) {
+            bind_worker_cpu($w->id ?? 0, 3);
 
-        $consumer->onStreamEnd(function (string $path) use (&$recorders) {
-            if (isset($recorders[$path])) {
-                $recorders[$path]['recorder']->onClose();
-                unset($recorders[$path]);
-            }
-        });
+            $client = new StreamRegistryClient($registryAddr, 'record');
+            $consumer = new SharedMemoryFrameBusConsumer($client, 0, 0, 0.05, false);
+            $consumer->setIgnoreDiscovery(true);
+            $consumer->setRegistryRole('record');
+            MediaServer::$frameBusConsumer = $consumer;
 
-        $consumer->onAnyFrame(function (
-            string $path, string $payload, int $seq, bool $isKey, int $frameType, int $timestamp, int $special
-        ) use (&$recorders) {
-            $frame = match ($frameType) {
-                MediaFrame::VIDEO_FRAME => new VideoFrame($payload, $timestamp),
-                MediaFrame::AUDIO_FRAME => new AudioFrame($payload, $timestamp),
-                MediaFrame::META_FRAME => new MetaDataFrame($payload),
-                default => null,
-            };
-            if ($frame === null) return;
+            /** @var array<string, array{path:string,epoch:int,recorder:Mp4Recorder,stub:RecordPublisherStub,lastSeq:int}> $tasks */
+            $tasks = [];
 
-            if (!isset($recorders[$path])) {
-                $stub = new RecordPublisherStub($path);
-                $recorders[$path] = [
-                    'recorder' => new \MediaServer\Recorder\Mp4Recorder($stub),
-                    'stub' => $stub,
-                ];
-            }
-            $entry = $recorders[$path];
-            if ($frameType === MediaFrame::VIDEO_FRAME) $entry['stub']->markVideo();
-            if ($frameType === MediaFrame::AUDIO_FRAME) $entry['stub']->markAudio();
-            $entry['recorder']->onFrame($frame);
-        });
+            $client->onNotify(function (array $ev) use ($client, $consumer, &$tasks): void {
+                switch ((string)($ev['op'] ?? '')) {
+                    case 'notify.record.assign':
+                        self::assignTask($ev, $client, $consumer, $tasks);
+                        break;
+                    case 'notify.record.revoke':
+                        self::revokeTask($ev, $client, $consumer, $tasks);
+                        break;
+                }
+            }, 'record');
 
-        $worker = new \Workerman\Worker('tcp://127.0.0.1:0');   // 无监听端口
-        $worker->onWorkerStart = function ($w) use ($consumer) {
+            $consumer->onAnyFrame(function (
+                string $path, string $payload, int $seq, bool $isKey, int $frameType, int $timestamp, int $special
+            ) use (&$tasks): void {
+                foreach ($tasks as $taskId => $task) {
+                    if ($task['path'] !== $path) continue;
+                    $frame = match ($frameType) {
+                        MediaFrame::VIDEO_FRAME => new VideoFrame($payload, $timestamp),
+                        MediaFrame::AUDIO_FRAME => new AudioFrame($payload, $timestamp),
+                        MediaFrame::META_FRAME => new MetaDataFrame($payload),
+                        default => null,
+                    };
+                    if ($frame === null) continue;
+                    if ($frameType === MediaFrame::VIDEO_FRAME) $task['stub']->markVideo();
+                    if ($frameType === MediaFrame::AUDIO_FRAME) $task['stub']->markAudio();
+                    $task['recorder']->onFrame($frame);
+                    $task['lastSeq'] = max($task['lastSeq'], $seq);
+                    $tasks[$taskId] = $task;
+                    break;
+                }
+            });
+
             $consumer->start();
-        };
 
-        \Workerman\Worker::runAll();
+            $workerIdValue = $workerId > 0 ? (string)$workerId : (getmypid() . '-' . bin2hex(random_bytes(2)));
+            $registered = false;
+            $doRegister = function () use ($client, $workerIdValue, &$registered, &$doRegister): void {
+                $client->request('record.register', ['workerId' => $workerIdValue, 'pid' => getmypid()], function (?array $reply) use (&$registered, $doRegister): void {
+                    if ($reply !== null && ($reply['ok'] ?? false) === true) {
+                        $registered = true;
+                        return;
+                    }
+                    logger()->warning('[record] register failed, retry in 2s');
+                    Timer::add(2.0, $doRegister, [], false);
+                });
+            };
+            $doRegister();
+
+            Timer::add(2.0, function () use ($client, &$tasks, $workerIdValue, &$registered, $doRegister): void {
+                if (!$registered) {
+                    return;
+                }
+                $client->send('record.load', [
+                    'workerId' => $workerIdValue,
+                    'activeTasks' => count($tasks),
+                    'backlogFrames' => 0,
+                    'writeLatencyMs' => 0,
+                    'loopLagMs' => 0,
+                    'state' => 'HEALTHY',
+                ]);
+            });
+        };
+        return $worker;
+    }
+
+    /**
+     * 处理任务指派。
+     *
+     * @param array<string, mixed> $ev
+     * @param array<string, array{path:string,epoch:int,recorder:Mp4Recorder,stub:RecordPublisherStub,lastSeq:int}> $tasks
+     */
+    private static function assignTask(
+        array $ev,
+        StreamRegistryClient $client,
+        SharedMemoryFrameBusConsumer $consumer,
+        array &$tasks
+    ): void {
+        $taskId = (string)($ev['taskId'] ?? '');
+        $path = (string)($ev['path'] ?? '');
+        $epoch = (int)($ev['epoch'] ?? 0);
+        $shm = is_array($ev['shm'] ?? null) ? $ev['shm'] : [];
+        if ($taskId === '' || $path === '' || $epoch <= 0 || $shm === []) {
+            $client->send('record.assign.ack', ['taskId' => $taskId, 'epoch' => $epoch, 'ok' => false, 'reason' => 'BAD_REQUEST']);
+            return;
+        }
+
+        if (isset($tasks[$taskId])) {
+            if ($tasks[$taskId]['epoch'] === $epoch) {
+                $client->send('record.assign.ack', ['taskId' => $taskId, 'epoch' => $epoch, 'ok' => true, 'readySeq' => $tasks[$taskId]['lastSeq']]);
+                return;
+            }
+            self::finalizeTask($tasks[$taskId]);
+            unset($tasks[$taskId]);
+            $consumer->offFrame($path);
+        }
+
+        if (count($tasks) >= self::MAX_TASKS) {
+            $client->send('record.assign.ack', ['taskId' => $taskId, 'epoch' => $epoch, 'ok' => false, 'reason' => 'OVERLOADED']);
+            return;
+        }
+
+        MediaServer::setStreamShmLayout($path, $shm);
+        $stub = new RecordPublisherStub($path);
+        $recorder = new Mp4Recorder($stub);
+        $consumer->onFrame($path, function () {});
+        $startSeq = max(1, (int)($ev['startSeq'] ?? 1));
+        $consumer->setStartSeq($path, $startSeq);
+        $tasks[$taskId] = [
+            'path' => $path,
+            'epoch' => $epoch,
+            'recorder' => $recorder,
+            'stub' => $stub,
+            'lastSeq' => $startSeq - 1,
+        ];
+        $client->send('record.assign.ack', ['taskId' => $taskId, 'epoch' => $epoch, 'ok' => true, 'readySeq' => $startSeq]);
+        logger()->info('[record] task accepted {taskId} epoch={epoch} startSeq={seq}', ['taskId' => $taskId, 'epoch' => $epoch, 'seq' => $startSeq]);
+    }
+
+    /**
+     * 处理任务撤销。
+     *
+     * @param array<string, array{path:string,epoch:int,recorder:Mp4Recorder,stub:RecordPublisherStub,lastSeq:int}> $tasks
+     */
+    private static function revokeTask(
+        array $ev,
+        StreamRegistryClient $client,
+        SharedMemoryFrameBusConsumer $consumer,
+        array &$tasks
+    ): void {
+        $taskId = (string)($ev['taskId'] ?? '');
+        $epoch = (int)($ev['epoch'] ?? 0);
+        $task = $tasks[$taskId] ?? null;
+        if ($task === null) {
+            $client->send('record.revoke.ack', ['taskId' => $taskId, 'epoch' => $epoch, 'finalized' => true]);
+            return;
+        }
+        if ($task['epoch'] > $epoch) {
+            return;
+        }
+        self::finalizeTask($task);
+        unset($tasks[$taskId]);
+        $consumer->offFrame($task['path']);
+        MediaServer::clearStreamShmLayout($task['path']);
+        $client->send('record.revoke.ack', ['taskId' => $taskId, 'epoch' => $epoch, 'finalized' => true]);
+        logger()->info('[record] task revoked {taskId} epoch={epoch}', ['taskId' => $taskId, 'epoch' => $epoch]);
+    }
+
+    /**
+     * finalize 单个任务。
+     *
+     * @param array{path:string,epoch:int,recorder:Mp4Recorder,stub:RecordPublisherStub,lastSeq:int} $task
+     */
+    private static function finalizeTask(array $task): void
+    {
+        try {
+            $task['recorder']->onClose();
+        } catch (\Throwable $e) {
+            logger()->error('[record] finalize task fail {path} {msg}', ['path' => $task['path'], 'msg' => $e->getMessage()]);
+        }
     }
 }

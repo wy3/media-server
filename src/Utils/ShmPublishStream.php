@@ -30,9 +30,14 @@ final class ShmPublishStream implements PublishStreamInterface
     public bool $isPublishReadyEmitted = false;
 
     private SharedMemoryFrameBus $seg;
-    private int $gopLastSeq = 0;
-    /** 已广播到的实时 seq（进程级，所有播放端共享交接点，避免 DTS 重复） */
-    public static array $broadcastSeq = [];
+    /**
+     * 已回填到的实时 seq（进程级）。
+     *
+     * 消费者按 path 维护单一读进度，多个播放端共享同一路实时流。
+     * 这个值只用于把「消费者首次 dispatch 的起点」对齐到回填结束处，
+     * 不会裁剪任何播放端的 GOP 回填范围。
+     */
+    public static array $gopBackfilledSeq = [];
     private ?MetaDataFrame $meta = null;
     private ?VideoFrame $avc = null;
     private ?VideoFrame $hevc = null;
@@ -105,18 +110,28 @@ final class ShmPublishStream implements PublishStreamInterface
 
     /**
      * GOP：从最近关键帧到当前帧。
-     * 记录最后一个发送的 seq，供实时流从这里继续（避免 DTS 重复）。
+     * 起点必须不早于关键帧，保证每个播放端都能拿到可解码的完整 GOP。
+     *
+     * @param int $fromSeq 调用方已发送到的 seq（0 = 新播放端，从关键帧开始）
+     * @param int|null $lastSentSeq 输出：本次实际发到的 seq（无帧时为 $start-1）
+     * @return array<int, MediaFrame>
      */
-    public function getGopCacheQueue(): array
+    public function getGopCacheQueue(int $fromSeq = 0, ?int &$lastSentSeq = null): array
     {
         $keySeq = $this->seg->lastKeySeq();
         $writeSeq = $this->seg->writeSeq();
-        if ($keySeq <= 0 || $writeSeq <= 0) return [];
+        if ($keySeq <= 0 || $writeSeq <= 0) {
+            $lastSentSeq = $fromSeq;
+            return [];
+        }
 
-        // 起点取关键帧，但跳过已广播过的部分（其他播放端已由实时流覆盖）
-        $broadcast = self::$broadcastSeq[$this->path] ?? 0;
-        $start = max($keySeq, $broadcast + 1);
-        if ($start > $writeSeq) return [];
+        // 起点取「调用方进度」与「关键帧」的较大值：
+        // 新播放端 fromSeq=0 → 从关键帧开始；续传的播放端 → 从自己未发的下一帧继续。
+        $start = max($keySeq, $fromSeq + 1);
+        if ($start > $writeSeq) {
+            $lastSentSeq = $fromSeq;
+            return [];
+        }
 
         $frames = [];
         $lastSent = 0;
@@ -131,18 +146,16 @@ final class ShmPublishStream implements PublishStreamInterface
             };
             if ($frame !== null) { $frames[] = $frame; $lastSent = $seq; }
         }
-        $this->gopLastSeq = $lastSent ?: $broadcast;
-        // 交接点推进到本次回填结束
-        if ($lastSent > 0) {
-            self::$broadcastSeq[$this->path] = $lastSent;
-        }
+        // 逐帧读取时可能被新 GOP 覆盖导致空洞，用实际读到的最后一帧作为进度。
+        $lastSentSeq = $lastSent > 0 ? $lastSent : $start - 1;
+        // 记录进程内最远的回填位置，供消费者首次 dispatch 对齐。
+        // 每个播放端仍从自己的 lastSentSeq 决定起点，互不影响。
+        self::$gopBackfilledSeq[$this->path] = max(
+            self::$gopBackfilledSeq[$this->path] ?? 0,
+            $lastSentSeq
+        );
         return $frames;
     }
-
-    /**
-     * GOP 回填发到的 seq（实时流从此继续）。
-     */
-    public function gopLastSeq(): int { return $this->gopLastSeq; }
 
     /**
      * 当前 GOP 是否完整可播：有关键帧且其后已有追加帧。

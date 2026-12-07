@@ -109,6 +109,31 @@ class StreamRegistryControl
      */
     private static array $streamInfo = [];
 
+    /** @var array<string, int> path => 0=关闭录像 1=开启录像（默认开启） */
+    private static array $recordSwitches = [];
+
+    /** @var array<string, array{taskId:string,path:string,sessionId:string,owner:string,epoch:int,state:string,shm:array,startSeq:int,lastSeq:int,createdAt:int,updatedAt:int,stoppedAt:int}> */
+    private static array $recordTasks = [];
+
+    /**
+     * 录像 worker 状态（内存权威；SQLite 批量落盘）。
+     *
+     * @var array<string, array{workerId:string,pid:int,state:string,activeTasks:int,backlogFrames:int,writeLatency:int,loopLagMs:int,lastReportAt:float,connId:int}>
+     */
+    private static array $recordWorkers = [];
+
+    /** 录像任务 epoch 计时器是否已启动 */
+    private static bool $recordTimerStarted = false;
+
+    /** 录像 worker 心跳/上报超时（秒） */
+    private const RECORD_WORKER_STALE_AFTER = 6.0;
+
+    /** 同一任务最多连续 reject 次数 */
+    private const MAX_ASSIGN_REJECT = 3;
+
+    /** @var array<string, int> taskId => 连续 reject 次数 */
+    private static array $assignRejects = [];
+
     /** @var array<int, TcpConnection> 全部已握手连接 */
     private static array $conns = [];
 
@@ -173,8 +198,10 @@ class StreamRegistryControl
             if ($op === 'hello') {
                 $role = (string)($msg['role'] ?? '?');
                 self::$conns[$connId] = ['role' => $role, 'pid' => (int)($msg['pid'] ?? 0)];
-                // 订阅端 + ingest 都收 notify（ingest 需要接收 notify.kick）
-                self::$notifyTargets[$connId] = $conn;
+                // subscribe 收 notify.publish/unpublish；record 只收 notify.record.*
+                if ($role === 'subscribe' || $role === 'record') {
+                    self::$notifyTargets[$connId] = $conn;
+                }
                 if ($role === 'subscribe') {
                     // 订阅端冷启动对齐：先推全量快照
                     $conn->send(json_encode(['op' => 'notify.hello', 'paths' => array_keys(self::$streams)]) . "\n");
@@ -184,9 +211,12 @@ class StreamRegistryControl
             }
             // 未握手先发业务消息：按 op 前缀推断角色自动注册
             $role = str_starts_with($op, 'admin.') ? 'admin'
-                : (str_starts_with($op, 'subscribe.') ? 'subscribe' : 'ingest');
+                : (str_starts_with($op, 'record.') ? 'record'
+                : (str_starts_with($op, 'subscribe.') ? 'subscribe' : 'ingest'));
             self::$conns[$connId] = ['role' => $role, 'pid' => (int)($msg['pid'] ?? 0)];
-            self::$notifyTargets[$connId] = $conn;
+            if ($role !== 'admin') {
+                self::$notifyTargets[$connId] = $conn;
+            }
             if ($role === 'subscribe') {
                 self::$subscribers[$connId] = $conn;
             }
@@ -227,6 +257,7 @@ class StreamRegistryControl
                 $conn->send(json_encode(['mid' => $mid, 'ok' => true, 'shm' => $shm]) . "\n");
                 // 群发流开始通知（等待中的播放端开始消费）
                 self::pushToSubscribers(['op' => 'notify.publish', 'path' => $path, 'shm' => $shm]);
+                self::createRecordTask($path, $shm);
                 break;
 
             case 'publish.end':
@@ -278,6 +309,73 @@ class StreamRegistryControl
                 // 等待超时/关闭：control 侧无需操作（订阅关系按连接维护）
                 break;
 
+            // ── record worker ──
+            case 'record.register':
+                $workerId = (string)($msg['workerId'] ?? '');
+                if ($workerId === '') {
+                    $conn->send(json_encode(['mid' => $mid, 'ok' => false, 'reason' => 'missing workerId']) . "\n");
+                    break;
+                }
+                self::$recordWorkers[$workerId] = [
+                    'workerId' => $workerId,
+                    'pid' => (int)($msg['pid'] ?? 0),
+                    'state' => 'HEALTHY',
+                    'activeTasks' => 0,
+                    'backlogFrames' => 0,
+                    'writeLatency' => 0,
+                    'loopLagMs' => 0,
+                    'lastReportAt' => microtime(true),
+                    'connId' => $connId,
+                ];
+                self::$dirty = true;
+                $conn->send(json_encode(['mid' => $mid, 'ok' => true]) . "\n");
+                self::ensureRecordTimer();
+                break;
+
+            case 'record.load':
+                $workerId = (string)($msg['workerId'] ?? '');
+                if (!isset(self::$recordWorkers[$workerId])) {
+                    $conn->send(json_encode(['mid' => $mid, 'ok' => false, 'reason' => 'not registered']) . "\n");
+                    break;
+                }
+                $worker = &self::$recordWorkers[$workerId];
+                $worker['state'] = (string)($msg['state'] ?? 'HEALTHY');
+                $worker['activeTasks'] = max(0, (int)($msg['activeTasks'] ?? 0));
+                $worker['backlogFrames'] = max(0, (int)($msg['backlogFrames'] ?? 0));
+                $worker['writeLatency'] = max(0, (int)($msg['writeLatencyMs'] ?? 0));
+                $worker['loopLagMs'] = max(0, (int)($msg['loopLagMs'] ?? 0));
+                $worker['lastReportAt'] = microtime(true);
+                $worker['connId'] = $connId;
+                unset($worker);
+                if ($mid > 0) {
+                    $conn->send(json_encode(['mid' => $mid, 'ok' => true]) . "\n");
+                }
+                break;
+
+            case 'record.assign.ack':
+                self::handleAssignAck($msg);
+                break;
+
+            case 'record.revoke.ack':
+                $taskId = (string)($msg['taskId'] ?? '');
+                if (isset(self::$recordTasks[$taskId])) {
+                    $t = &self::$recordTasks[$taskId];
+                    $t['state'] = 'STOPPED';
+                    $t['stoppedAt'] = timestamp();
+                    $t['updatedAt'] = timestamp();
+                    unset($t);
+                    self::$dirty = true;
+                }
+                break;
+
+            case 'record.task.failed':
+                $taskId = (string)($msg['taskId'] ?? '');
+                if (isset(self::$recordTasks[$taskId])) {
+                    logger()->error('[record] task failed {taskId} {reason}', ['taskId' => $taskId, 'reason' => $msg['reason'] ?? 'unknown']);
+                    self::reassignTask($taskId);
+                }
+                break;
+
             // ── admin ──
             case 'admin.list':
                 logger()->info('[registry] admin.list streams={n}', ['n' => count(self::$streams)]);
@@ -309,9 +407,311 @@ class StreamRegistryControl
                 $conn->send(json_encode(['mid' => $mid, 'ok' => true]) . "\n");
                 break;
 
+            case 'admin.record.set':
+                $path = (string)($msg['path'] ?? '');
+                if ($path === '') {
+                    $conn->send(json_encode(['mid' => $mid, 'ok' => false, 'reason' => 'missing path']) . "\n");
+                    break;
+                }
+                $enabled = (bool)($msg['enabled'] ?? false);
+                $result = self::setRecordSwitch($path, $enabled);
+                $conn->send(json_encode(array_merge(['mid' => $mid, 'ok' => true], $result)) . "\n");
+                break;
+
+            case 'admin.record.list':
+                $conn->send(json_encode(['mid' => $mid, 'ok' => true, 'switches' => self::listRecordSwitches()]) . "\n");
+                break;
+
             default:
                 $conn->send(json_encode(['mid' => $mid, 'ok' => false, 'reason' => "unknown op: $op"]) . "\n");
         }
+    }
+
+    // ── 录像任务调度 ──
+
+    /**
+     * 推流建立后创建录像任务并指派 worker。
+     */
+    private static function createRecordTask(string $path, array $shm): void
+    {
+        if (!\MediaServer\ServerConfig::$recordingEnabled) {
+            return;
+        }
+        if (self::isRecordDisabled($path)) {
+            logger()->info('[record] switch off, skip task for {path}', ['path' => $path]);
+            return;
+        }
+        // 同 path 已存在未结束任务（重推竞态）：先标记旧任务停止，再创建新任务
+        foreach (self::$recordTasks as $taskId => $task) {
+            if ($task['path'] === $path && in_array($task['state'], ['CREATED', 'ASSIGNING', 'RUNNING', 'REASSIGNING'], true)) {
+                self::sendToRecordWorker($task['owner'], ['op' => 'notify.record.revoke', 'taskId' => $taskId, 'epoch' => $task['epoch'], 'reason' => 'REPUBLISH']);
+                $task = &self::$recordTasks[$taskId];
+                $task['state'] = 'STOPPED';
+                $task['stoppedAt'] = timestamp();
+                unset($task);
+            }
+        }
+
+        $sessionId = (string)(int)(microtime(true) * 1000) . '_' . bin2hex(random_bytes(3));
+        $taskId = $path . '@' . $sessionId;
+        $now = timestamp();
+        self::$recordTasks[$taskId] = [
+            'taskId' => $taskId,
+            'path' => $path,
+            'sessionId' => $sessionId,
+            'owner' => '',
+            'epoch' => 1,
+            'state' => 'CREATED',
+            'shm' => $shm,
+            'startSeq' => 1,
+            'lastSeq' => 0,
+            'createdAt' => $now,
+            'updatedAt' => $now,
+            'stoppedAt' => 0,
+        ];
+        self::$dirty = true;
+        self::assignTask($taskId);
+    }
+
+    // ── 按流录像开关 ──
+
+    private static function isRecordDisabled(string $path): bool
+    {
+        return (self::$recordSwitches[$path] ?? 1) === 0;
+    }
+
+    /**
+     * 设置某路流的录像开关。
+     *
+     * @return array{ok:bool,path:string,enabled:bool,taskState:string}
+     */
+    private static function setRecordSwitch(string $path, bool $enabled): array
+    {
+        self::$recordSwitches[$path] = $enabled ? 1 : 0;
+        self::$dirty = true;
+        self::ensureFlushTimer();
+
+        if ($enabled) {
+            // 已推流且无活跃任务：立即创建任务
+            $stream = self::$streams[$path] ?? null;
+            $hasActive = false;
+            foreach (self::$recordTasks as $task) {
+                if ($task['path'] === $path && in_array($task['state'], ['CREATED', 'ASSIGNING', 'RUNNING', 'REASSIGNING'], true)) {
+                    $hasActive = true;
+                    break;
+                }
+            }
+            if ($stream !== null && !$hasActive) {
+                self::createRecordTask($path, $stream['shm']);
+            }
+            return ['ok' => true, 'path' => $path, 'enabled' => true, 'taskState' => $hasActive ? 'RUNNING' : 'CREATED'];
+        }
+
+        // 关闭：撤销该 path 所有活跃任务
+        $stopped = false;
+        foreach (self::$recordTasks as $taskId => $task) {
+            if ($task['path'] !== $path || !in_array($task['state'], ['CREATED', 'ASSIGNING', 'RUNNING', 'REASSIGNING'], true)) continue;
+            if ($task['owner'] !== '') {
+                self::sendToRecordWorker($task['owner'], [
+                    'op' => 'notify.record.revoke',
+                    'taskId' => $taskId,
+                    'epoch' => $task['epoch'],
+                    'reason' => 'ADMIN_DISABLE',
+                ]);
+            }
+            $task = &self::$recordTasks[$taskId];
+            $task['state'] = 'STOPPED';
+            $task['stoppedAt'] = timestamp();
+            unset($task);
+            $stopped = true;
+            self::$dirty = true;
+        }
+        return ['ok' => true, 'path' => $path, 'enabled' => false, 'taskState' => $stopped ? 'STOPPED' : 'NONE'];
+    }
+
+    /**
+     * 列出显式设置的录像开关。
+     *
+     * @return array<string, bool> path => enabled
+     */
+    private static function listRecordSwitches(): array
+    {
+        $out = [];
+        foreach (self::$recordSwitches as $path => $enabled) {
+            $out[$path] = $enabled === 1;
+        }
+        return $out;
+    }
+
+    /**
+     * 选择空闲 worker 并下发 assign。
+     */
+    private static function assignTask(string $taskId): void
+    {
+        $task = self::$recordTasks[$taskId] ?? null;
+        if ($task === null || !in_array($task['state'], ['CREATED', 'REASSIGNING'], true)) {
+            return;
+        }
+        $workerId = self::pickRecordWorker($taskId);
+        if ($workerId === null) {
+            logger()->warning('[record] no available worker for {taskId}', ['taskId' => $taskId]);
+            $task = &self::$recordTasks[$taskId];
+            $task['state'] = 'FAILED';
+            $task['updatedAt'] = timestamp();
+            unset($task);
+            self::$dirty = true;
+            return;
+        }
+        $task = &self::$recordTasks[$taskId];
+        $task['owner'] = $workerId;
+        $task['state'] = 'ASSIGNING';
+        $task['updatedAt'] = timestamp();
+        $event = [
+            'op' => 'notify.record.assign',
+            'taskId' => $taskId,
+            'path' => $task['path'],
+            'sessionId' => $task['sessionId'],
+            'epoch' => $task['epoch'],
+            'startSeq' => $task['startSeq'],
+            'shm' => $task['shm'],
+        ];
+        $epoch = $task['epoch'];
+        unset($task);
+        self::$dirty = true;
+        self::sendToRecordWorker($workerId, $event);
+        logger()->info('[record] assign {taskId} to {worker} epoch={epoch}', ['taskId' => $taskId, 'worker' => $workerId, 'epoch' => $epoch]);
+    }
+
+    /**
+     * 按简单负载评分选择 worker。
+     */
+    private static function pickRecordWorker(string $taskId): ?string
+    {
+        $now = microtime(true);
+        $best = null;
+        $bestScore = PHP_INT_MAX;
+        foreach (self::$recordWorkers as $workerId => $w) {
+            $workerId = (string)$workerId;
+            if (($now - $w['lastReportAt']) > self::RECORD_WORKER_STALE_AFTER) continue;
+            if ($w['state'] !== 'HEALTHY') continue;
+            if (($w['activeTasks'] ?? 0) >= 20) continue;
+            $score = $w['activeTasks'] * 20 + $w['writeLatency'] * 5 + $w['loopLagMs'] * 2;
+            if ($score < $bestScore) {
+                $bestScore = $score;
+                $best = $workerId;
+            }
+        }
+        return $best;
+    }
+
+    /**
+     * 处理 worker 的任务接受/拒绝。
+     */
+    private static function handleAssignAck(array $msg): void
+    {
+        $taskId = (string)($msg['taskId'] ?? '');
+        $task = self::$recordTasks[$taskId] ?? null;
+        if ($task === null || $task['state'] !== 'ASSIGNING') return;
+        if ((int)($msg['epoch'] ?? 0) !== $task['epoch']) return;
+
+        if (($msg['ok'] ?? false) === true) {
+            $task = &self::$recordTasks[$taskId];
+            $task['state'] = 'RUNNING';
+            $task['startSeq'] = max(1, (int)($msg['readySeq'] ?? $task['startSeq']));
+            $task['updatedAt'] = timestamp();
+            unset($task);
+            unset(self::$assignRejects[$taskId]);
+            self::$dirty = true;
+            return;
+        }
+
+        $rejects = (self::$assignRejects[$taskId] ?? 0) + 1;
+        self::$assignRejects[$taskId] = $rejects;
+        if ($rejects >= self::MAX_ASSIGN_REJECT) {
+            logger()->error('[record] task {taskId} assign rejected {n} times, mark FAILED', ['taskId' => $taskId, 'n' => $rejects]);
+            $task = &self::$recordTasks[$taskId];
+            $task['state'] = 'FAILED';
+            $task['updatedAt'] = timestamp();
+            unset($task);
+            self::$dirty = true;
+            return;
+        }
+        $task = &self::$recordTasks[$taskId];
+        $task['state'] = 'REASSIGNING';
+        $task['updatedAt'] = timestamp();
+        unset($task);
+        self::$dirty = true;
+        self::assignTask($taskId);
+    }
+
+    /**
+     * 任务重派：epoch + 1，选择新 worker。
+     */
+    private static function reassignTask(string $taskId): void
+    {
+        $task = self::$recordTasks[$taskId] ?? null;
+        if ($task === null || $task['state'] === 'STOPPED') return;
+        logger()->warning('[record] reassign {taskId} from {old} epoch={e}', [
+            'taskId' => $taskId, 'old' => $task['owner'], 'e' => $task['epoch'],
+        ]);
+        $oldWorker = $task['owner'];
+        if ($oldWorker !== '') {
+            self::sendToRecordWorker($oldWorker, ['op' => 'notify.record.revoke', 'taskId' => $taskId, 'epoch' => $task['epoch'], 'reason' => 'REASSIGN']);
+        }
+        $task = &self::$recordTasks[$taskId];
+        $task['epoch']++;
+        $task['state'] = 'REASSIGNING';
+        $task['updatedAt'] = timestamp();
+        unset(self::$assignRejects[$taskId]);
+        unset($task);
+        self::$dirty = true;
+        self::assignTask($taskId);
+    }
+
+    /**
+     * 给指定 worker 发消息。
+     */
+    private static function sendToRecordWorker(string $workerId, array $event): void
+    {
+        $w = self::$recordWorkers[$workerId] ?? null;
+        if ($w === null) {
+            logger()->warning('[record] worker {w} not found for notify', ['w' => $workerId]);
+            return;
+        }
+        $connId = (int)($w['connId'] ?? -1);
+        if (isset(self::$notifyTargets[$connId])) {
+            self::$notifyTargets[$connId]->send(json_encode($event) . "\n");
+        } else {
+            logger()->warning('[record] notify target missing for worker {w} conn={c}', ['w' => $workerId, 'c' => $connId]);
+        }
+    }
+
+    /**
+     * 启动录像任务定时巡检：worker 失联重派 + record_tasks 落盘。
+     */
+    private static function ensureRecordTimer(): void
+    {
+        if (self::$recordTimerStarted) return;
+        self::$recordTimerStarted = true;
+        Timer::add(2.0, function (): void {
+            $now = microtime(true);
+            foreach (self::$recordWorkers as $workerId => $w) {
+                $workerId = (string)$workerId;
+                if (($now - $w['lastReportAt']) <= self::RECORD_WORKER_STALE_AFTER) continue;
+                if ($w['state'] === 'OFFLINE') continue;
+                self::$recordWorkers[$workerId]['state'] = 'OFFLINE';
+                foreach (self::$recordTasks as $taskId => $task) {
+                    if ((string)$task['owner'] === $workerId && in_array($task['state'], ['ASSIGNING', 'RUNNING'], true)) {
+                        self::reassignTask($taskId);
+                    }
+                }
+            }
+            foreach (self::$recordTasks as $taskId => $task) {
+                if ($task['state'] === 'ASSIGNING' && ($now * 1000 - $task['updatedAt']) > 10000) {
+                    self::reassignTask($taskId);
+                }
+            }
+        });
     }
 
     /**
@@ -356,6 +756,17 @@ class StreamRegistryControl
         self::freeSlot($shm);
         self::$dirty = true;
         self::pushToSubscribers(['op' => 'notify.unpublish', 'path' => $path]);
+        foreach (self::$recordTasks as $taskId => $task) {
+            if ($task['path'] !== $path || !in_array($task['state'], ['CREATED', 'ASSIGNING', 'RUNNING', 'REASSIGNING'], true)) continue;
+            if ($task['owner'] !== '') {
+                self::sendToRecordWorker($task['owner'], ['op' => 'notify.record.revoke', 'taskId' => $taskId, 'epoch' => $task['epoch'], 'reason' => 'UNPUBLISH']);
+            }
+            $task = &self::$recordTasks[$taskId];
+            $task['state'] = 'STOPPED';
+            $task['stoppedAt'] = timestamp();
+            unset($task);
+            self::$dirty = true;
+        }
     }
 
     /**
@@ -371,6 +782,18 @@ class StreamRegistryControl
         if (($info['role'] ?? '') === 'ingest') {
             foreach (array_keys($info['paths'] ?? []) as $path) {
                 self::removeStream($path);
+            }
+        }
+        if (($info['role'] ?? '') === 'record') {
+            foreach (self::$recordWorkers as $workerId => $w) {
+                $workerId = (string)$workerId;
+                if ((int)$w['connId'] !== $connId) continue;
+                self::$recordWorkers[$workerId]['state'] = 'OFFLINE';
+                foreach (self::$recordTasks as $taskId => $task) {
+                    if ((string)$task['owner'] === $workerId && in_array($task['state'], ['ASSIGNING', 'RUNNING'], true)) {
+                        self::reassignTask($taskId);
+                    }
+                }
             }
         }
     }
@@ -430,6 +853,21 @@ class StreamRegistryControl
                         $st->execute([$arena, $slot, $path]);
                     }
                 }
+                $pdo->exec('DELETE FROM record_tasks');
+                $st = $pdo->prepare('INSERT INTO record_tasks (task_id, path, session_id, owner_worker, epoch, state, shm_json, start_seq, last_seq, created_at, updated_at, stopped_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+                foreach (self::$recordTasks as $t) {
+                    $st->execute([$t['taskId'], $t['path'], $t['sessionId'], $t['owner'], $t['epoch'], $t['state'], json_encode($t['shm']), $t['startSeq'], $t['lastSeq'], $t['createdAt'], $t['updatedAt'], $t['stoppedAt']]);
+                }
+                $pdo->exec('DELETE FROM record_workers');
+                $st = $pdo->prepare('INSERT INTO record_workers (worker_id, pid, state, active_tasks, backlog_frames, write_latency, loop_lag_ms, last_report_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+                foreach (self::$recordWorkers as $w) {
+                    $st->execute([$w['workerId'], $w['pid'], $w['state'], $w['activeTasks'], $w['backlogFrames'], $w['writeLatency'], $w['loopLagMs'], $w['lastReportAt']]);
+                }
+                $pdo->exec('DELETE FROM record_switches');
+                $st = $pdo->prepare('INSERT INTO record_switches (path, enabled, updated_at) VALUES (?, ?, ?)');
+                foreach (self::$recordSwitches as $path => $enabled) {
+                    $st->execute([$path, $enabled, timestamp()]);
+                }
                 $pdo->commit();
             } catch (\Throwable $e) {
                 self::$dirty = true;
@@ -456,6 +894,19 @@ class StreamRegistryControl
         $pdo->exec('CREATE TABLE IF NOT EXISTS arenas (
             arena INTEGER NOT NULL, slot INTEGER NOT NULL, path TEXT NOT NULL,
             PRIMARY KEY (arena, slot))');
+        $pdo->exec('CREATE TABLE IF NOT EXISTS record_tasks (
+            task_id TEXT PRIMARY KEY, path TEXT NOT NULL, session_id TEXT NOT NULL,
+            owner_worker TEXT, epoch INTEGER NOT NULL, state TEXT NOT NULL,
+            shm_json TEXT NOT NULL, start_seq INTEGER NOT NULL DEFAULT 0,
+            last_seq INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL, stopped_at INTEGER)');
+        $pdo->exec('CREATE TABLE IF NOT EXISTS record_workers (
+            worker_id TEXT PRIMARY KEY, pid INTEGER NOT NULL, state TEXT NOT NULL,
+            active_tasks INTEGER NOT NULL DEFAULT 0, backlog_frames INTEGER NOT NULL DEFAULT 0,
+            write_latency INTEGER NOT NULL DEFAULT 0, loop_lag_ms INTEGER NOT NULL DEFAULT 0,
+            last_report_at INTEGER NOT NULL)');
+        $pdo->exec('CREATE TABLE IF NOT EXISTS record_switches (
+            path TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL)');
         return self::$pdo = $pdo;
     }
 
@@ -494,6 +945,45 @@ class StreamRegistryControl
                 }
             } catch (\Throwable $e) {
                 // arenas 表是 v5 新增，旧库无此表时忽略（重新分配）
+            }
+
+            try {
+                $rows = $pdo->query('SELECT task_id, path, session_id, owner_worker, epoch, state, shm_json, start_seq, last_seq, created_at, updated_at, stopped_at FROM record_tasks')->fetchAll();
+                foreach ($rows as $r) {
+                    $state = (string)$r['state'];
+                    if (in_array($state, ['CREATED', 'ASSIGNING', 'RUNNING', 'REASSIGNING'], true)) {
+                        self::$recordTasks[(string)$r['task_id']] = [
+                            'taskId' => (string)$r['task_id'],
+                            'path' => (string)$r['path'],
+                            'sessionId' => (string)$r['session_id'],
+                            'owner' => (string)$r['owner_worker'],
+                            'epoch' => (int)$r['epoch'],
+                            'state' => 'REASSIGNING',
+                            'shm' => json_decode((string)$r['shm_json'], true) ?: [],
+                            'startSeq' => (int)$r['start_seq'],
+                            'lastSeq' => (int)$r['last_seq'],
+                            'createdAt' => (int)$r['created_at'],
+                            'updatedAt' => (int)$r['updated_at'],
+                            'stoppedAt' => (int)$r['stopped_at'],
+                        ];
+                    }
+                }
+                foreach (self::$recordTasks as $taskId => $task) {
+                    if ($task['state'] === 'REASSIGNING') {
+                        self::assignTask($taskId);
+                    }
+                }
+            } catch (\Throwable $e) {
+                // 旧库尚无 record_tasks 表
+            }
+
+            try {
+                $rows = $pdo->query('SELECT path, enabled FROM record_switches')->fetchAll();
+                foreach ($rows as $r) {
+                    self::$recordSwitches[(string)$r['path']] = (int)$r['enabled'] === 1 ? 1 : 0;
+                }
+            } catch (\Throwable $e) {
+                // 旧库尚无 record_switches 表
             }
         } catch (\Throwable $e) {
             // 恢复失败不阻塞启动（当作空注册表）

@@ -43,7 +43,7 @@
 - H.265 accepts both Enhanced RTMP (`codecId=0` + `hvc1` FourCC) and legacy `codecId=12`; the legacy format works with FFmpeg 6.x.
   - `FourCC`: a four-character code that identifies the video codec in Enhanced RTMP.
 
-### Recording
+### Recording (experimental)
 
 - Real-time muxing of H.264/AAC and H.265/AAC into fragmented MP4 (`ftyp + moov + moof/mdat`)
 - Fragments are cut on keyframe boundaries (`fragmentDurationMs`, default 2000 ms)
@@ -52,7 +52,9 @@
 - Each segment carries a complete `moov`, so it plays standalone and is readable by `ffprobe` / browsers
 - Segment index stored in SQLite (`recordings.db`, WAL mode), queryable per publish path
 
-### Time-range playback
+### Time-range playback (experimental)
+
+Playback runs in a dedicated worker pool on port 18082 by default, separated from the admin console. Slow clients do not affect the admin console or live playback.
 
 - `GET /playback/{publishPath}?start={ms}&end={ms}`
 - `start` / `end` are wall-clock timestamps in milliseconds; omitting `end` plays through to the end
@@ -96,9 +98,12 @@ All services run in multi-process mode. Listen addresses/ports and process count
 | Play RTMP | `$playRtmpHost` / `$playRtmpPort` | `0.0.0.0:1936` |
 | Play HTTP-FLV / WS-FLV | `$playHttpHost` / `$playHttpPort` | `0.0.0.0:18080` |
 | Admin | `$adminHttpHost` / `$adminHttpPort` | `0.0.0.0:18099` |
+| Playback | `$playbackHttpHost` / `$playbackHttpPort` | `0.0.0.0:18082` |
 | Registry | `$registryHost` / `$registryPort` | `0.0.0.0:18090` |
 
-Publish and playback have independent listeners. `$ingestCount` / `$playCount` / `$recordCount` control worker counts; `MP_INGEST_*_PORT` / `MP_PLAY_*_PORT` override the listen ports.
+Publish and playback have independent listeners. `$ingestCount` / `$playCount` / `$recordCount` / `$playbackCount` control worker counts; `MP_INGEST_*_PORT` / `MP_PLAY_*_PORT` / `MP_PLAYBACK_*_PORT` override the listen ports.
+
+Playback runs in a dedicated worker pool at `http://<host>:18082/playback/<app>/<stream>?start=<ms>&end=<ms>`; the admin process does not handle playback requests.
 
 ### Publish
 
@@ -179,10 +184,10 @@ record/
 
 - Publish paths are sanitized into directory names, e.g. `/live/stream` → `live_stream`
 - `recordings.db` keeps per-segment wall-clock start/end times, duration and codec metadata
-- Playback requests are sliced and re-muxed server-side:
+- Playback requests are handled by a dedicated playback worker pool and sliced/re-muxed server-side:
 
 ```http
-GET /playback/live/stream?start=1788165249473&end=1788165554005
+GET http://127.0.0.1:18082/playback/live/stream?start=1788165249473&end=1788165554005
 ```
 
 The response is `video/mp4` with a `Content-Length` header, so it can be assigned directly to a `<video src>`.
@@ -210,13 +215,17 @@ Every call except `login` requires a valid token, supplied via `X-Auth-Token`, `
 | `listRecordFiles` | Recording segment list, optionally filtered by path | `[path?]` |
 | `getPlayStreamCount` | Playback connection count per path | `[path?]` |
 | `getSettings` | Current configuration (no secrets) | `[]` |
+| `adminRecordSet` | Set the recording switch for a stream | `[{path, enabled}]` |
+| `adminRecordList` | List all explicit recording switches | `[]` |
+
+Recording tasks are assigned centrally by control; each path has a single recorder at a time. Tasks carry a session id and epoch, and are reassigned if the owner process fails. Per-stream recording switches are persisted in SQLite and survive restarts.
 
 `GET /api?name=...&args=[...]` is also supported for read-only calls.
 
 ## Performance Benchmarks
 
 The server runs as a set of single-purpose processes (control / ingest / play /
-admin, recording optional) and scales horizontally by adding play or ingest
+record / admin / playback) and scales horizontally by adding play or ingest
 workers. Benchmarks use automatic ramping: submit a batch, wait until the
 streams are actually registered, sample CPU over a fixed window, mark
 saturated when average worker CPU stays ≥80% for 30 s, then hold 40 s for
@@ -312,6 +321,12 @@ php tests/playback_e2e.php aonly      # run cases whose name matches
 
 Cases are data-driven — add an entry to `$CASES` in `tests/playback_e2e.php`. Each case cleans old recordings, pushes with ffmpeg, waits for segments to land, issues playback requests, then validates tracks and duration with `ffprobe` and performs a full decode pass with `ffmpeg`.
 
+**Recording flow E2E test** — verifies control-assigned record tasks and per-stream switches:
+
+```bash
+php tests/record_flow_e2e.php
+```
+
 CI runs syntax checks and the smoke suite on PHP 8.2 / 8.3 / 8.4 via GitHub Actions.
 
 ## Project Layout
@@ -326,9 +341,9 @@ src/
 ├── Recorder/     fMP4 muxer/recorder, playback slicer, MP4 parser, SQLite index
 ├── Rtmp/         RTMP protocol handling
 └── Utils/        Binary/HTTP/WS stream helpers
-public/admin/     Admin console SPA (vanilla JS, i18n.js holds the zh/en dictionaries)
+public/admin/     Admin console SPA (Vue 3 build output, static files)
 packages/         Vendored SabreAMF
-tests/            Playback E2E tests
+tests/            Playback and recording-flow E2E tests
 tests/bench/      Performance benchmark suite (procedure + scripts + results)
 docs/screenshots/ Admin console screenshots used by the READMEs
 docs/multiprocess/ Multiprocess architecture design (split by topic)
@@ -340,7 +355,8 @@ record/           Recording output (git-ignored)
 - Only H.264 / H.265 (HEVC) + AAC streams are supported; other codecs may not work
 - Browser playback of H.265 depends on OS-level HEVC decoding: on Windows the "HEVC Video Extensions" package must be installed, macOS / iOS Safari support it natively, and Chrome / Edge use the system decoder. Without it the video silently renders black (no error), so pre-flight with `video.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"')`
 - H.265 push works with FFmpeg 6.x via legacy FLV codecId=12; FFmpeg 7.x is only needed for the Enhanced RTMP hvc1 variant
-- Multi-process deployment: control / ingest / play / admin / record run as separate single-purpose workers; add play workers to scale playback and ingest workers to scale publishing
+- Multi-process deployment: control / ingest / play / record / admin / playback run as separate single-purpose workers; add play workers to scale playback and ingest workers to scale publishing
+- Recording and time-range playback are experimental (task scheduling, per-stream switches, dedicated playback pool); they are not covered by the capacity benchmarks above, which run with recording disabled
 - The latency measurement method is only accurate to ±30 ms — it can detect order-of-magnitude degradation but not fine differences
 - Streams that add or drop a track mid-flight are not handled (a mid-stream track switch can corrupt the active segment)
 - The sample table for a playback request is built in memory, so very long ranges are best avoided; always bound `end` for long recordings

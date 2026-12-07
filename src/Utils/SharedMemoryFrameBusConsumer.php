@@ -108,6 +108,17 @@ class SharedMemoryFrameBusConsumer
         );
     }
 
+    /** registry 连接角色（play=subscribe，record=record） */
+    private string $registryRole = 'subscribe';
+
+    /**
+     * 设置 registry 连接角色（必须在 start() 前调用）。
+     */
+    public function setRegistryRole(string $role): void
+    {
+        $this->registryRole = $role;
+    }
+
     /** @var callable|null awaiting 超时/被拒时关闭该路播放（worker.php 注入） */
     private $playerCloseHandler = null;
 
@@ -164,7 +175,7 @@ class SharedMemoryFrameBusConsumer
         // control 订阅
         $this->registry->onNotify(function (array $ev) {
             $this->handleRegistryEvent($ev);
-        });
+        }, $this->registryRole);
         $this->registry->onHello(function (array $paths) {
             // 快照只用于让订阅端对齐「control 侧存在哪些流」。
             // 不预注册段/不预打开段——arena 槽位布局只能由 subscribe.req
@@ -274,6 +285,14 @@ class SharedMemoryFrameBusConsumer
         if ($this->hasActivePlayers() || $this->awaiting !== []) {
             return;
         }
+
+        // 播放端全部离开：清掉读进度。
+        // 否则下一个播放端接入时会沿用上一个播放端的 seq 起点，
+        // 与它自己的 GOP 回填重叠，表现为 PTS 重复 / 时间戳停滞。
+        $this->lastReadSeq = [];
+        $this->seqFed = [];
+        $this->gapWarned = [];
+        ShmPublishStream::$gopBackfilledSeq = [];
 
         $this->stopPollLoop();
     }
@@ -447,6 +466,18 @@ class SharedMemoryFrameBusConsumer
         }
     }
 
+    /** @var bool 是否忽略 control 的流发现事件（record 任务模式下由 assign 显式注册 path） */
+    private bool $ignoreDiscovery = false;
+
+    /**
+     * 设置为“任务驱动”模式：忽略 notify.publish/notify.unpublish 的自动流发现，
+     * 只消费通过 onFrame()/registerPath() 显式注册的 path。
+     */
+    public function setIgnoreDiscovery(bool $ignore): void
+    {
+        $this->ignoreDiscovery = $ignore;
+    }
+
     /**
      * 处理 control 推送事件。
      *
@@ -454,6 +485,9 @@ class SharedMemoryFrameBusConsumer
      */
     private function handleRegistryEvent(array $ev): void
     {
+        if ($this->ignoreDiscovery && in_array((string)($ev['op'] ?? ''), ['notify.publish', 'notify.unpublish'], true)) {
+            return;
+        }
         switch ($ev['op'] ?? '') {
             case 'notify.publish':
                 $path = (string)($ev['path'] ?? '');
@@ -612,8 +646,12 @@ class SharedMemoryFrameBusConsumer
             $startFrom = $writeSeq;
             if (\MediaServer\MediaServer::hasPublishStream($path)) {
                 $pub = \MediaServer\MediaServer::getPublishStream($path);
-                if ($pub instanceof ShmPublishStream && $pub->gopLastSeq() > 0) {
-                    $startFrom = $pub->gopLastSeq();
+                if ($pub instanceof ShmPublishStream) {
+                    // 起点对齐到本进程最远的 GOP 回填位置，避免与回填重叠。
+                    $backfilled = ShmPublishStream::$gopBackfilledSeq[$path] ?? 0;
+                    if ($backfilled > 0) {
+                        $startFrom = $backfilled;
+                    }
                 }
             }
             $this->lastReadSeq[$key] = $startFrom;
@@ -659,11 +697,21 @@ class SharedMemoryFrameBusConsumer
     }
 
     /**
+     * 设置指定流首次接入的起始 seq（录像任务从 assign 携带的 startSeq 开始读）。
+     */
+    public function setStartSeq(string $path, int $seq): void
+    {
+        if ($seq <= 0) return;
+        $key = $this->segmentKey($path);
+        $this->lastReadSeq[$key] = $seq - 1;
+    }
+
+    /**
      * 取消订阅。
      */
     public function offFrame(string $path): void
     {
         $key = $this->segmentKey($path);
-        unset($this->callbacks[$key], $this->segments[$key], $this->paths[$key]);
+        unset($this->callbacks[$key], $this->segments[$key], $this->paths[$key], $this->lastReadSeq[$key], $this->seqFed[$key]);
     }
 }
