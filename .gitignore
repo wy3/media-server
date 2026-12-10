@@ -12,6 +12,9 @@ composer.lock
 
 # E2E 测试产物
 /tests/tmp/
+
+# 演示项目的依赖包
+/tests/gopro-telemetry-demo/node_modules/
 .workbuddy/check_pdo.sh
 .workbuddy/check_sqlite_hgfs.sh
 .workbuddy/ms.bundle

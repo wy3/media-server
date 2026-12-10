@@ -36,6 +36,7 @@ use MediaServer\Utils\StreamRegistryClient;
 use Evenement\EventEmitterTrait;
 use MediaServer\Http\ExtHttpProtocol;
 use MediaServer\Http\RequestBodyStream;
+use MediaServer\Http\PushInputStream;
 use Workerman\Connection\TcpConnection;
 use Workerman\Events\Select;
 
@@ -331,6 +332,25 @@ $closeStream->on('error', static function (Throwable $e) use (&$closeError): voi
 });
 ExtHttpProtocol::onClose($closeConn);
 check('连接关闭触发 bodyStream 清理', $closeError !== null);
+
+echo "== PushInputStream（WS-FLV 推流输入） ==\n";
+$pushStream = new PushInputStream();
+$buffered = [];
+$pushStream->push('a');
+$pushStream->push('b');
+$pushStream->on('data', static function (string $data) use (&$buffered): void {
+    $buffered[] = $data;
+});
+check('push 前缓存的字节在绑定监听器后回放', $buffered === ['a', 'b'], json_encode($buffered));
+$pushStream->push('c');
+check('push 直接触发 data', $buffered === ['a', 'b', 'c'], json_encode($buffered));
+$closed = false;
+$pushStream->on('close', static function () use (&$closed): void { $closed = true; });
+$pushStream->end();
+check('end 触发 close', $closed);
+check('end 后 isEnded', $pushStream->isEnded());
+$pushStream->push('ignored');
+check('end 后 push 被忽略', $buffered === ['a', 'b', 'c'], json_encode($buffered));
 
 echo "== 录像路径与索引 ==\n";
 check('sanitizePath 归一斜杠', RecorderManager::sanitizePath('/live/cam1') === 'live_cam1');
