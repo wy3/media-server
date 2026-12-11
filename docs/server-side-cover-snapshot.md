@@ -400,3 +400,19 @@ make -j$(nproc)
 ./configure ... --enable-encoder=h264,h265,mjpeg \
   --enable-libx264 --enable-libx265  # 需要 libx264-dev / libx265-dev
 ```
+
+### 5.7 统一测试脚本
+
+[tests/ffi_keyframe_snapshot.php](../tests/ffi_keyframe_snapshot.php) 统一支持 H264 + H265，零拷贝取帧：
+
+```
+=== H264 1080p ===
+open2=13.65ms decode=3.41ms encode=6.45ms total=23.50ms jpeg=53KB ✅
+
+=== H265 1080p ===
+open2=4.17ms decode=4.40ms encode=4.21ms total=12.78ms jpeg=32KB ✅
+```
+
+**零拷贝路径：** shmat 直连 shm 段 → AVPacket.data 指向段内帧数据 → 解码 → MJPEG 编码 → JPEG 输出。`shmdt` 和 `bus->close` 在解码+编码完成后才调用（提前调用会导致 shm 段解除映射，packet.data 指向的内存失效）。
+
+**参考文件：** [tests/ffi_zerocopy_ref.php](../tests/ffi_zerocopy_ref.php)——独立零拷贝验证（320×240 H264），供调试参考。
