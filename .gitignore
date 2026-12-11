@@ -6,6 +6,9 @@ composer.lock
 /record/
 /public/record/
 
+# 封面截图（cover 进程动态生成）
+/public/covers/
+
 # Vue 前端源码依赖；构建产物 public/admin 提交到仓库
 /web/node_modules/
 /web/dist/

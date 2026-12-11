@@ -228,9 +228,10 @@ HEVC 解码器 ID = 173，序列头用 `hvcC`（含 VPS/SPS/PPS）。hvcC 构造
 
 | 策略 | 说明 |
 |---|---|
-| 首次开播 | 流注册后抓一次，生成基础封面 |
-| 定时刷新 | 按配置间隔（如 60 秒）抓当前关键帧更新封面 |
-| 手动触发 | 后台提供"刷新封面"操作，立即抓帧 |
+| 定时刷新 | cover 进程自带定时器（默认 60 秒），扫描共享内存流目录，自主发现所有活跃流并抓帧 |
+| 手动触发 | 后台"刷新封面"操作，经 control 下发立即抓一张 |
+
+定时刷新不经过 control：cover 直接读共享内存流目录拿段布局，control 挂起或重启不影响封面更新。
 
 ### 6.2 输出命名
 
@@ -280,12 +281,80 @@ HEVC 解码器 ID = 173，序列头用 `hvcC`（含 VPS/SPS/PPS）。hvcC 构造
 |---|---|---|
 | 1 | FFI 解码最小验证 | 单帧输出正确 JPEG（已验证：[tests/ffi_keyframe_snapshot.php](../tests/ffi_keyframe_snapshot.php)） |
 | 2 | 零拷贝取帧验证 | shmat 直连 shm 段，AVPacket.data 指向段内（已验证：[tests/ffi_zerocopy.php](../tests/ffi_zerocopy.php)） |
-| 3 | 封面进程：流发现与共享内存取帧 | 能稳定读到序列头与关键帧 |
-| 4 | 解码封装与封面存储 | 直播流自动生成封面图片 |
-| 5 | 后台展示与手动刷新 | 直播列表显示封面，手动刷新生效 |
-| 6 | 定时刷新策略 | 画面更新后封面按周期刷新 |
+| 3 | 封面进程：流发现与共享内存取帧 | 能稳定读到序列头与关键帧（已验证：[tests/cover_e2e.php](../tests/cover_e2e.php)） |
+| 4 | 解码封装与封面存储 | 直播流自动生成封面图片（已验证：cover worker 写 `public/covers/`，control 落盘封面索引） |
+| 5 | 后台展示与手动刷新 | 直播列表显示封面，手动刷新生效（已实现：`LiveTable.vue` 封面列 + 刷新按钮） |
+| 6 | 定时刷新策略 | 画面更新后封面按周期刷新（已实现：control 定时器 `MP_COVER_REFRESH_INTERVAL`，默认 60s） |
 
-阶段 1-2 已验证通过，阶段 3-6 待实施。
+## 10. 实现说明
+
+### 10.1 模块与进程
+
+| 模块 | 位置 | 职责 |
+|---|---|---|
+| ShmStreamDirectory | [src/Utils/ShmStreamDirectory.php](../src/Utils/ShmStreamDirectory.php) | 共享内存流目录：登记每路流的 arena/slot/尺寸，供任意进程自发现 |
+| CoverDecoder | [src/Utils/CoverDecoder.php](../src/Utils/CoverDecoder.php) | FFI 封装：序列头 + 关键帧 → JPEG（H264/H265） |
+| CoverProcess | [src/Process/CoverProcess.php](../src/Process/CoverProcess.php) | 封面 worker：自带定时器扫描流目录、取帧、解码、写文件 |
+| StreamRegistryControl | [src/Utils/StreamRegistryControl.php](../src/Utils/StreamRegistryControl.php) | 封面索引（SQLite `covers` 表）、手动刷新下发 |
+| AdminHttpServer | [src/Http/AdminHttpServer.php](../src/Http/AdminHttpServer.php) | `/covers/<文件名>` 静态文件 |
+| LiveTable | [web/src/components/LiveTable.vue](../web/src/components/LiveTable.vue) | 直播列表封面缩略图 + 手动刷新按钮 |
+
+封面进程由 `start.php` 按 `ServerConfig::$coverCount` 声明（`MP_COVER_COUNT` 环境变量覆盖），无监听端口。
+
+### 10.1.1 共享内存流目录
+
+段布局的唯一权威来源是共享内存里的流目录段，不依赖 control 下发：
+
+| 项 | 说明 |
+|---|---|
+| 段 key | `crc32('msfr:directory')` |
+| 段大小 | 64B 段头 + 256 条目 × 320B |
+| 条目字段 | state / arena / slot / frameSlots / gopBlocks / slotsPerArena / pid / updatedAt / slotSize / path[256] |
+| 写入顺序 | 先置 state=0 → 一次写完整字段区 → 再置 state=1（读者只接受 state=1） |
+| 生命周期 | 生产者建 slot 时登记，`notifyStreamEnd` 时注销；崩溃残留靠 pid 存活检查过滤 |
+
+生产者（ingest）在 `SharedMemoryFrameBusPublisher` 创建 slot 后登记；消费者（cover）扫描目录自发现。
+
+### 10.2 数据流
+
+封面自动刷新不经过 control：
+
+```mermaid
+flowchart LR
+    A["ingest 建 slot"] --> B["登记到<br/>共享内存流目录"]
+    B --> C["cover 自带定时器<br/>60s 扫描目录"]
+    C --> D["shm 取序列头 + 关键帧"]
+    D --> E["CoverDecoder<br/>FFI 解码 → JPEG"]
+    E --> F["public/covers/<流名>.jpg"]
+    F --> G["后台直播列表<br/>直接按文件名取图"]
+```
+
+手动刷新仍走 control（立即截一张，不等定时器）：
+
+```mermaid
+flowchart LR
+    A["后台点刷新封面"] --> B["admin.cover.refresh"]
+    B --> C["control<br/>pushToRoleAll cover"]
+    C --> D["notify.cover.refresh<br/>携带 shm 布局"]
+    D --> E["cover 立即抓帧"]
+    E --> F["写文件 + admin.cover.set<br/>回报索引"]
+```
+
+播放（play）路径保持现状：播放端仍向 control 发 `subscribe.req`，由 control 返回共享内存布局。共享内存流目录目前只服务于封面。
+
+### 10.3 关键实现约束
+
+- **FFI 内存所有权**：`extradata` 由 PHP 侧 `FFI::new` 分配，`avcodec_free_context` 前必须将 `ctx->extradata` 置空、`extradata_size` 置 0，否则 C 侧会误 free PHP 管理的内存（`munmap_chunk(): invalid pointer`）。
+- **载荷封装剥离**：共享内存里存的是 `MediaFrame::__toString()`，即 FLV 视频标签体，不是裸编码数据。序列头为 `frameType+codecId` + `packetType(1B)` + `CTS(3B)` + avcC/hvcC，关键帧为同样的头 + AVCC 长度前缀 NALU 区。解码器需要的是裸 avcC/hvcC 与 NALU 区，因此 `CoverProcess::unwrapVideoPayload()` 用项目已有的 `VideoFrame`/`AVCPacket`/`HEVCPacket` 解析并剥掉封装层。Enhanced RTMP（HEVC）的首字节布局不同，`packetType` 在首字节低 4 位，且 FourCC 已由 `VideoFrame` 构造函数读走。
+- **编码类型判定**：段头的 `avcSeq`/`hevcSeq` 字段由 `SharedMemoryFrameBus::write()` 在写序列头时同步更新（取当前 `writeSeq + 1`，保证非 0）。H264 流 `avcSeq > 0 && hevcSeq == 0`，HEVC 流反之。此前这两个字段从未写入（恒为 0），导致 HEVC 流被当作 H264 处理。
+- **H.265 解码延迟**：H.265 解码器有重排序缓冲，只送关键帧一帧 `avcodec_receive_frame` 必然返回 `EAGAIN(-11)`。实测需连续送 4 帧才输出画面，因此 `CoverProcess` 从关键帧起最多收集 8 帧（`DECODE_LOOKAHEAD`）一起交给 `CoverDecoder::decodeToJpeg()`，由其循环送帧直到解出画面。H.264 通常第一帧即可，循环同样适用。
+- **封面命名**：`RecorderManager::sanitizePath` 白名单规则，与录像目录一致，防路径穿越。
+- **封面静态文件**：`/covers/` 路由仅放行 `^[A-Za-z0-9_\-\.]+$` 文件名。
+- **手动刷新去重**：同一 path 在请求下发后 1.5 个周期内不重复派发；流结束（unpublish）时清除标记。自动刷新不再经过 control，因此不受该去重影响。
+- **共享内存批量读写**：段头（0..363）、流目录条目区等连续区域都用单次 `pack` + 单次 `shmop_write` 写入，读取时一次 `shmop_read` 取整块再在内存里 `unpack`，避免逐字段跨 FFI 边界，也避免读到只更新一半的中间态。
+- **按需读取范围**：热路径不读整个 364B 段头。`seqState()` 只读 272..363 这 92 字节（发布进度 + 序列头类型），比解析完整段头快约 70%；`validate()` 只读 0..263（magic/version/path 连续区）。`header()` 保留给需要完整字段的回写场景。
+- **段头读取不做跨调用缓存**：消费者每轮轮询都要最新 `writeSeq`，`header()` 每次调用重新读 364 字节。
+- **平台限制**：FFI 路径仅 Linux（Windows 开发环境无 FFI/.so）；`CoverDecoder::isAvailable()` 返回 false 时 cover worker 记录告警并跳过。
 
 ## 9. FFmpeg 依赖精简
 

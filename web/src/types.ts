@@ -1,5 +1,8 @@
 export interface StreamInfo {
   publishStreamPath: string
+  cover?: string
+  coverGeneratedAt?: number
+  coverSource?: string
   id?: string
   bytesRead?: number
   bytesReadRate?: number
@@ -59,4 +62,10 @@ export interface Settings {
   server: { playHttpPort: number }
   recorder: { enabled: boolean; recordPath: string; fragmentDurationMs: number; segmentDurationMs: number }
   admin: { username: string }
+}
+
+export interface CoverInfo {
+  file: string
+  generatedAt: number
+  source: string
 }

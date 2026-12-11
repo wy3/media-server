@@ -464,10 +464,13 @@ class MediaServer
 
     /**
      * 检查等待中的流是否已凑出完整 GOP（play 进程刷帧轮询调用）。
+     *
+     * 已就绪的流由 isPublishReadyEmitted 标记永久跳过，不再读段头；
+     * 全部就绪后本轮直接返回（纯内存判断，不产生 shm 读）。
      */
     static public function pollShmPublishReady(): void
     {
-        foreach (self::$publishStream as $path => $pub) {
+        foreach (self::$publishStream as $pub) {
             if ($pub instanceof ShmPublishStream
                 && !$pub->isPublishReadyEmitted
                 && $pub->hasCompleteGop()) {

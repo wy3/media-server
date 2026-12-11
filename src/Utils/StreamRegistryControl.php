@@ -112,6 +112,17 @@ class StreamRegistryControl
     /** @var array<string, int> path => 0=关闭录像 1=开启录像（默认开启） */
     private static array $recordSwitches = [];
 
+    /**
+     * 封面索引：path => ['file'=>文件名, 'generatedAt'=>毫秒时间戳, 'source'=>'shm'|'canvas']。
+     * 由 cover worker 写入（admin.cover.set），control 只读并转发给后台。
+     *
+     * @var array<string, array{file:string,generatedAt:int,source:string}>
+     */
+    private static array $covers = [];
+
+    /** @var array<string, float> path => 封面刷新请求下发时刻（秒） */
+    private static array $coverRefreshSent = [];
+
     /** @var array<string, array{taskId:string,path:string,sessionId:string,owner:string,epoch:int,state:string,shm:array,startSeq:int,lastSeq:int,createdAt:int,updatedAt:int,stoppedAt:int}> */
     private static array $recordTasks = [];
 
@@ -124,6 +135,9 @@ class StreamRegistryControl
 
     /** 录像任务 epoch 计时器是否已启动 */
     private static bool $recordTimerStarted = false;
+
+    /** 封面刷新定时器是否已启动 */
+    private static bool $coverTimerStarted = false;
 
     /** 录像 worker 心跳/上报超时（秒） */
     private const RECORD_WORKER_STALE_AFTER = 6.0;
@@ -199,7 +213,8 @@ class StreamRegistryControl
                 $role = (string)($msg['role'] ?? '?');
                 self::$conns[$connId] = ['role' => $role, 'pid' => (int)($msg['pid'] ?? 0)];
                 // subscribe 收 notify.publish/unpublish；record 只收 notify.record.*
-                if ($role === 'subscribe' || $role === 'record') {
+                // cover 收 notify.cover.refresh
+                if (in_array($role, ['subscribe', 'record', 'cover'], true)) {
                     self::$notifyTargets[$connId] = $conn;
                 }
                 if ($role === 'subscribe') {
@@ -212,9 +227,10 @@ class StreamRegistryControl
             // 未握手先发业务消息：按 op 前缀推断角色自动注册
             $role = str_starts_with($op, 'admin.') ? 'admin'
                 : (str_starts_with($op, 'record.') ? 'record'
-                : (str_starts_with($op, 'subscribe.') ? 'subscribe' : 'ingest'));
+                : (str_starts_with($op, 'subscribe.') ? 'subscribe'
+                : (str_starts_with($op, 'hello') && ($msg['role'] ?? '') === 'cover' ? 'cover' : 'ingest')));
             self::$conns[$connId] = ['role' => $role, 'pid' => (int)($msg['pid'] ?? 0)];
-            if ($role !== 'admin') {
+            if (in_array($role, ['subscribe', 'record', 'cover'], true)) {
                 self::$notifyTargets[$connId] = $conn;
             }
             if ($role === 'subscribe') {
@@ -254,6 +270,7 @@ class StreamRegistryControl
                 self::$conns[$connId]['paths'][$path] = $path;
                 self::$dirty = true;
                 self::ensureFlushTimer();
+                self::ensureCoverTimer();
                 $conn->send(json_encode(['mid' => $mid, 'ok' => true, 'shm' => $shm]) . "\n");
                 // 群发流开始通知（等待中的播放端开始消费）
                 self::pushToSubscribers(['op' => 'notify.publish', 'path' => $path, 'shm' => $shm]);
@@ -422,6 +439,25 @@ class StreamRegistryControl
                 $conn->send(json_encode(['mid' => $mid, 'ok' => true, 'switches' => self::listRecordSwitches()]) . "\n");
                 break;
 
+            case 'admin.cover.list':
+                $conn->send(json_encode(['mid' => $mid, 'ok' => true, 'covers' => self::listCovers()]) . "\n");
+                break;
+
+            case 'admin.cover.refresh':
+                $path = (string)($msg['path'] ?? '');
+                if ($path === '') {
+                    $conn->send(json_encode(['mid' => $mid, 'ok' => false, 'reason' => 'missing path']) . "\n");
+                    break;
+                }
+                $result = self::requestCoverRefresh($path);
+                $conn->send(json_encode(array_merge(['mid' => $mid, 'ok' => true], $result)) . "\n");
+                break;
+
+            case 'admin.cover.set':
+                self::handleCoverSet($msg);
+                $conn->send(json_encode(['mid' => $mid, 'ok' => true]) . "\n");
+                break;
+
             default:
                 $conn->send(json_encode(['mid' => $mid, 'ok' => false, 'reason' => "unknown op: $op"]) . "\n");
         }
@@ -541,6 +577,83 @@ class StreamRegistryControl
             $out[$path] = $enabled === 1;
         }
         return $out;
+    }
+
+    /**
+     * 列出封面索引（path => 封面元数据）。
+     *
+     * @return array<string, array{file:string,generatedAt:int,source:string}>
+     */
+    private static function listCovers(): array
+    {
+        return self::$covers;
+    }
+
+    /**
+     * 封面 worker 上报封面结果（admin.cover.set）。
+     *
+     * @param array<string, mixed> $msg
+     */
+    private static function handleCoverSet(array $msg): void
+    {
+        $path = (string)($msg['path'] ?? '');
+        if ($path === '') return;
+        $file = (string)($msg['file'] ?? '');
+        if ($file === '') return;
+        self::$covers[$path] = [
+            'file' => $file,
+            'generatedAt' => (int)($msg['generatedAt'] ?? 0),
+            'source' => (string)($msg['source'] ?? 'shm'),
+        ];
+        self::$dirty = true;
+    }
+
+    /**
+     * 请求封面 worker 刷新某路流的封面。
+     *
+     * 手动触发：立即下发；定时刷新：control 定时器调用（同一 path 去重）。
+     * 封面 worker 与推流进程无关，按角色广播给所有 cover 连接。
+     *
+     * @return array{ok:bool,path:string,reason:string}
+     */
+    private static function requestCoverRefresh(string $path): array
+    {
+        $stream = self::$streams[$path] ?? null;
+        if ($stream === null) {
+            return ['ok' => false, 'path' => $path, 'reason' => 'not found'];
+        }
+        if (isset(self::$coverRefreshSent[$path])) {
+            return ['ok' => true, 'path' => $path, 'reason' => 'already requested'];
+        }
+        self::$coverRefreshSent[$path] = microtime(true);
+        self::pushToRoleAll('cover', [
+            'op' => 'notify.cover.refresh',
+            'path' => $path,
+            'shm' => $stream['shm'],
+        ]);
+        return ['ok' => true, 'path' => $path, 'reason' => 'dispatched'];
+    }
+
+    /**
+     * 手动刷新去重标记的过期清理。
+     *
+     * 自动刷新已由 cover 进程自带的定时器承担（扫描共享内存流目录，
+     * 不依赖 control），这里只负责让手动刷新可以重试：
+     * 同一 path 在请求下发后 1.5 个周期内不重复派发。
+     */
+    private static function ensureCoverTimer(): void
+    {
+        if (self::$coverTimerStarted) return;
+        self::$coverTimerStarted = true;
+        $interval = max(5, \MediaServer\ServerConfig::$coverRefreshInterval);
+        Timer::add($interval, function () use ($interval): void {
+            $now = microtime(true);
+            foreach (self::$coverRefreshSent as $path => $sentAt) {
+                if (($now - $sentAt) > $interval * 1.5) {
+                    unset(self::$coverRefreshSent[$path]);
+                }
+            }
+        });
     }
 
     /**
@@ -730,6 +843,21 @@ class StreamRegistryControl
     }
 
     /**
+     * 推送消息给指定角色的所有连接（如 cover worker：多个封面进程都需收到刷新请求）。
+     *
+     * @param array<string, mixed> $event
+     */
+    protected static function pushToRoleAll(string $role, array $event): void
+    {
+        $line = json_encode($event) . "\n";
+        foreach (self::$conns as $connId => $info) {
+            if (($info['role'] ?? '') === $role) {
+                self::$notifyTargets[$connId]?->send($line);
+            }
+        }
+    }
+
+    /**
      * 推送消息给指定角色的指定进程（按 pid 匹配，如 kick 的 owner ingest）。
      *
      * @param array<string, mixed> $event
@@ -749,7 +877,7 @@ class StreamRegistryControl
      */
     protected static function removeStream(string $path): void
     {
-        unset(self::$streamInfo[$path]);
+        unset(self::$streamInfo[$path], self::$coverRefreshSent[$path]);
         if (!isset(self::$streams[$path])) return;
         $shm = self::$streams[$path]['shm'];
         unset(self::$streams[$path]);
@@ -868,6 +996,11 @@ class StreamRegistryControl
                 foreach (self::$recordSwitches as $path => $enabled) {
                     $st->execute([$path, $enabled, timestamp()]);
                 }
+                $pdo->exec('DELETE FROM covers');
+                $st = $pdo->prepare('INSERT INTO covers (path, file, generated_at, source) VALUES (?, ?, ?, ?)');
+                foreach (self::$covers as $path => $c) {
+                    $st->execute([$path, $c['file'], $c['generatedAt'], $c['source']]);
+                }
                 $pdo->commit();
             } catch (\Throwable $e) {
                 self::$dirty = true;
@@ -907,6 +1040,8 @@ class StreamRegistryControl
             last_report_at INTEGER NOT NULL)');
         $pdo->exec('CREATE TABLE IF NOT EXISTS record_switches (
             path TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL)');
+        $pdo->exec('CREATE TABLE IF NOT EXISTS covers (
+            path TEXT PRIMARY KEY, file TEXT NOT NULL, generated_at INTEGER NOT NULL, source TEXT NOT NULL)');
         return self::$pdo = $pdo;
     }
 
@@ -984,6 +1119,19 @@ class StreamRegistryControl
                 }
             } catch (\Throwable $e) {
                 // 旧库尚无 record_switches 表
+            }
+
+            try {
+                $rows = $pdo->query('SELECT path, file, generated_at, source FROM covers')->fetchAll();
+                foreach ($rows as $r) {
+                    self::$covers[(string)$r['path']] = [
+                        'file' => (string)$r['file'],
+                        'generatedAt' => (int)$r['generated_at'],
+                        'source' => (string)$r['source'],
+                    ];
+                }
+            } catch (\Throwable $e) {
+                // 旧库尚无 covers 表
             }
         } catch (\Throwable $e) {
             // 恢复失败不阻塞启动（当作空注册表）

@@ -98,6 +98,8 @@ final class AdminApiProxy
             'admin.kick' => 'admin.kick',
             'adminRecordSet' => 'admin.record.set',
             'adminRecordList' => 'admin.record.list',
+            'listCovers' => 'admin.cover.list',
+            'refreshCover' => 'admin.cover.refresh',
             default => null,
         };
         if ($op === null) {
@@ -154,6 +156,9 @@ final class AdminApiProxy
         }
         if ($name === 'adminRecordList') {
             return (array)($reply['switches'] ?? []);
+        }
+        if ($name === 'listCovers') {
+            return (array)($reply['covers'] ?? []);
         }
         if ($name === 'listPushStream') {
             if (!empty($reply['streams'])) {
