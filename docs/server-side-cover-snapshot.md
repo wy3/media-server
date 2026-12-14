@@ -301,6 +301,10 @@ HEVC 解码器 ID = 173，序列头用 `hvcC`（含 VPS/SPS/PPS）。hvcC 构造
 
 封面进程由 `start.php` 按 `ServerConfig::$coverCount` 声明（`MP_COVER_COUNT` 环境变量覆盖），无监听端口。
 
+多进程分片：每个 cover 进程按 `crc32(path) % coverCount` 只负责自己那一批流，自动刷新与手动刷新都遵循同一分片规则，避免多进程重复截同一路流。分片键用 path 哈希而非下标，保证同一路流始终落在同一进程。
+
+调试：`MP_COVER_TRACE=1` 时每个进程把「pid → 处理的 path」写入 `/tmp/cover_trace_<shardId>.log`，用于验证分片无重复。
+
 ### 10.1.1 共享内存流目录
 
 段布局的唯一权威来源是共享内存里的流目录段，不依赖 control 下发：

@@ -55,17 +55,22 @@ final class CoverProcess
                 fwrite(STDERR, "[cover] mkdir fail: {$coverDir}\n");
             }
 
+            // 多进程分片：按 worker id 取模，每个进程只负责自己那一批流。
+            // 分片键用 path 的 crc32（稳定），避免流在进程间抖动导致重复截图。
+            $shardId = (int)($w->id ?? 0);
+            $shardCount = max(1, (int)($w->count ?? 1));
+
             // 自带定时器：扫描共享内存目录，不依赖 control 下发
             $interval = max(5, ServerConfig::$coverRefreshInterval);
-            Timer::add($interval, static function (): void {
-                self::refreshAllFromDirectory();
+            Timer::add($interval, static function () use ($shardId, $shardCount): void {
+                self::refreshAllFromDirectory($shardId, $shardCount);
             });
 
             // control 通道只用于手动刷新（立即截一张），断开也不影响自动刷新
             $client = new StreamRegistryClient($registryAddr, 'cover');
-            $client->onNotify(function (array $ev) use ($client): void {
+            $client->onNotify(function (array $ev) use ($client, $shardId, $shardCount): void {
                 if ((string)($ev['op'] ?? '') === 'notify.cover.refresh') {
-                    self::refreshCoverFromEvent($ev, $client);
+                    self::refreshCoverFromEvent($ev, $client, $shardId, $shardCount);
                 }
             }, 'cover');
             $client->connect();
@@ -74,9 +79,16 @@ final class CoverProcess
     }
 
     /**
-     * 扫描共享内存流目录，为所有活跃流刷新封面。
+     * 扫描共享内存流目录，为「本进程负责的那一批」活跃流刷新封面。
+     *
+     * 多进程分片：按 path 的 crc32 对 shardCount 取模，命中 shardId 的流由本进程处理。
+     * 用 path 而非下标分片，保证同一路流始终落在同一进程（避免多进程重复截图、
+     * 也避免流增减导致分片漂移）。
+     *
+     * @param int $shardId 本进程分片号（0 .. shardCount-1）
+     * @param int $shardCount 分片总数（= cover 进程数）
      */
-    private static function refreshAllFromDirectory(): void
+    private static function refreshAllFromDirectory(int $shardId, int $shardCount): void
     {
         $dir = ShmStreamDirectory::open(false);
         if ($dir === null) {
@@ -91,6 +103,19 @@ final class CoverProcess
             $dir->close();
         }
         foreach ($entries as $entry) {
+            // 分片过滤：只处理落在本进程分片的流
+            if ($shardCount > 1 && (crc32($entry['path']) % $shardCount) !== $shardId) {
+                continue;
+            }
+            // 调试：MP_COVER_TRACE=1 时把「进程 id → 处理的 path」写入独立文件，
+            // 用于验证多进程分片没有重复处理。
+            if (getenv('MP_COVER_TRACE') === '1') {
+                @file_put_contents(
+                    sys_get_temp_dir() . "/cover_trace_{$shardId}.log",
+                    getmypid() . "\t" . $entry['path'] . "\n",
+                    FILE_APPEND
+                );
+            }
             self::captureCover(
                 $entry['path'],
                 $entry['arena'],
@@ -104,13 +129,26 @@ final class CoverProcess
     /**
      * 处理 control 的手动刷新通知（沿用通知里携带的 shm 布局）。
      *
+     * 多进程分片：只由「负责该 path 的那个进程」执行，避免 N 个进程同时
+     * 截同一路流（重复解码、重复写同一文件）。分片规则与自动刷新一致。
+     *
      * @param array<string, mixed> $ev
+     * @param int $shardId 本进程分片号
+     * @param int $shardCount 分片总数
      */
-    private static function refreshCoverFromEvent(array $ev, StreamRegistryClient $client): void
-    {
+    private static function refreshCoverFromEvent(
+        array $ev,
+        StreamRegistryClient $client,
+        int $shardId,
+        int $shardCount
+    ): void {
         $path = (string)($ev['path'] ?? '');
         $shm = is_array($ev['shm'] ?? null) ? $ev['shm'] : [];
         if ($path === '' || !isset($shm['arena'], $shm['slot'])) {
+            return;
+        }
+        // 分片过滤：不归本进程负责的流直接跳过
+        if ($shardCount > 1 && (crc32($path) % $shardCount) !== $shardId) {
             return;
         }
         self::captureCover(
