@@ -352,7 +352,7 @@
         <article class="step"><span class="step-num">2</span><div class="step-body"><h3>Live stream testing</h3><div class="code"><button class="copy" type="button">Copy</button><pre><code>curl -N http://127.0.0.1:18080/live/stream.flv</code></pre></div><p class="step-note">HTTP-FLV and RTMP ingest/playback share the same <code>start.php</code> entry point.</p></div></article>
       </div>
       <div class="cards reveal" style="margin-top:18px">
-        <article class="card"><h3>Dependencies</h3><p>PHP 8.2+, ext-json, ext-shmop, workerman/workerman ^5.2, evenement/evenement ^3.0, apix/log ^1.2. ffmpeg / ffprobe are needed for push and E2E tests. The console has no Node build step.</p></article>
+        <article class="card"><h3>Dependencies</h3><p>PHP 8.2+, ext-json, ext-shmop, workerman/workerman ^5.2, evenement/evenement ^3.0, apix/log ^1.2. Cover snapshots additionally need ext-ffi and the trimmed libav under vendor/ffmpeg/lib (Linux only; set MP_COVER_COUNT=0 to disable). ffmpeg / ffprobe are needed for push and E2E tests. The console has no Node build step.</p></article>
         <article class="card"><h3>Configuration</h3><p>Configure <code>ServerConfig</code> in <code>start.php</code>, or override it with MP_INGEST_COUNT, MP_PLAY_COUNT, MP_*_PORT, MP_REGISTRY_*, MP_SHM_* and MP_MEMORY_LIMIT environment variables.</p></article>
         <article class="card"><h3>Console improvements</h3><p>Live bitrate and detailed stream information are now visible in the console. Stream details are cleaned up on close, play counts are per path, and live preview always uses the play port.</p></article>
         <article class="card"><h3>Runtime fixes</h3><p>getSettings and listRecordFiles are handled locally by admin; Worker::runAll is wired into the process entry; admin serves static files only, while play serves FLV only.</p></article>
@@ -496,6 +496,7 @@
       </div>
       <ul class="limit-list reveal">
         <li>Multi-worker deployment requires ext-shmop; shared-memory segments are shared by multiple streams</li>
+        <li>Cover snapshots are Linux-only (ext-ffi + trimmed libav under vendor/ffmpeg/lib); set MP_COVER_COUNT=0 elsewhere</li>
         <li>H.265 push works with FFmpeg 6.x via legacy FLV codecId=12; Enhanced RTMP hvc1 needs FFmpeg 7.x</li>
         <li>Only H.264 / H.265 video with AAC audio</li>
         <li>In-browser H.265 playback depends on OS-level HEVC decoding</li>
