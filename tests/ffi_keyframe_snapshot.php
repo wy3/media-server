@@ -239,7 +239,7 @@ function decodeAndEncode(
     $seqHeaderRead = $codecId === 173
         ? $bus->readHevcSequence()
         : $bus->readAvcSequence();
-    $keySeq = $bus->lastKeySeq();
+    $keySeq = $bus->seqState()['lastKeySeq'];
     $frame = $bus->read($keySeq);
 
     if ($seqHeaderRead === null || $frame === null) {

@@ -176,7 +176,7 @@ $bus->write($avcc, true, 1, 0, 2);
 $bus->write($key, true, 1, 0);
 
 $seqHeader = $bus->readAvcSequence();
-$keySeq = $bus->lastKeySeq();
+$keySeq = $bus->seqState()['lastKeySeq'];
 if ($seqHeader === null) {
     throw new RuntimeException('readAvcSequence failed');
 }

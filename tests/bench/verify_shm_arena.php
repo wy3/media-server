@@ -63,12 +63,12 @@ $s2 = str_repeat('B', 2000);
 $a->write($s1, true, 1, 100);
 $b->write($s2, true, 1, 200);
 
-$f1 = $a->read($a->writeSeq());
-$f2 = $b->read($b->writeSeq());
+$f1 = $a->read($a->seqState()['writeSeq']);
+$f2 = $b->read($b->seqState()['writeSeq']);
 check('slot0 读回自己的帧', $f1 !== null && $f1['payload'] === $s1);
 check('slot1 读回自己的帧', $f2 !== null && $f2['payload'] === $s2);
-check('slot0 writeSeq=1 不受 slot1 影响', $a->writeSeq() === 1);
-check('slot1 writeSeq=1 不受 slot0 影响', $b->writeSeq() === 1);
+check('slot0 writeSeq=1 不受 slot1 影响', $a->seqState()['writeSeq'] === 1);
+check('slot1 writeSeq=1 不受 slot0 影响', $b->seqState()['writeSeq'] === 1);
 
 //--------------------------------------------------
 echo "-- 2. validate 防槽位错乱 --\n";
@@ -94,9 +94,9 @@ $keySeq = $b->write(str_repeat('K', 500), true, 1, 300);
 for ($i = 0; $i < 30; $i++) {
     $b->write(str_repeat('v', 3000), false, 1, 300 + $i);
 }
-$latest = $b->read($b->writeSeq());
+$latest = $b->read($b->seqState()['writeSeq']);
 check('GOP 覆盖后最新帧可读', $latest !== null && $latest['payload'] === str_repeat('v', 3000));
-check('lastKeySeq 指向 GOP 起点', $b->lastKeySeq() === $keySeq);
+check('lastKeySeq 指向 GOP 起点', $b->seqState()['lastKeySeq'] === $keySeq);
 
 // 环满后 GOP 失效，后续小帧必须等待下一个关键帧
 $d = new SharedMemoryFrameBus('/live/d1', 8, 4, true, $arena, 3, $per);
@@ -105,12 +105,12 @@ for ($i = 0; $i < 7; $i++) {
     $d->write(str_repeat('P', 256), false, 1, 401 + $i);
 }
 $d->write(str_repeat('BIG', 384), false, 1, 410);
-check('arena slot 环满后 GOP broken', $d->gopBroken() === true);
-$brokenSeq = $d->writeSeq();
+check('arena slot 环满后 GOP broken', $d->seqState()['gopBroken'] === 1);
+$brokenSeq = $d->seqState()['writeSeq'];
 check('arena slot broken GOP 小帧不写入', $d->write(str_repeat('S', 128), false, 1, 403) === 0);
-check('arena slot broken GOP writeSeq 不推进', $d->writeSeq() === $brokenSeq);
+check('arena slot broken GOP writeSeq 不推进', $d->seqState()['writeSeq'] === $brokenSeq);
 $d->write(str_repeat('K2', 1024), true, 1, 404);
-check('arena slot 新关键帧清除 broken', $d->gopBroken() === false);
+check('arena slot 新关键帧清除 broken', $d->seqState()['gopBroken'] === 0);
 
 //--------------------------------------------------
 echo "-- 5. arena 段共享：段数=1 而不是 2 --\n";
