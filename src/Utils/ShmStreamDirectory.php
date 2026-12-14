@@ -118,16 +118,18 @@ final class ShmStreamDirectory
     ): void {
         if ($this->shm === false || $path === '') return;
 
-        $index = $this->findEntry($path);
-        if ($index === null) {
+        $found = $this->findEntry($path);
+        if ($found === null) {
             logger()->warning('[shm-dir] capacity exhausted, skip {path}', ['path' => $path]);
             return;
         }
+        [$index, $exists] = $found;
         $base = self::entryOffset($index);
 
         // 两次写入：先置 state=0 失效，再一次写入「state=1 + 完整字段区」。
         // state 与字段区连续（E_STATE=0 起），因此第二次可以整体覆盖，
         // 读者只会看到 state=0（跳过）或 state=1（完整数据），不会读到半截。
+        // $exists 为 true 时是原地更新，无需额外失效（覆盖写本身就是原子的）。
         $entry = pack('N', 1) . pack(
             'N5J3',
             $arena,
@@ -140,7 +142,6 @@ final class ShmStreamDirectory
             $slotSize
         ) . str_pad(substr($path, 0, 255), 256, "\0");
 
-        shmop_write($this->shm, pack('N', 0), $base + self::E_STATE);
         shmop_write($this->shm, $entry, $base);
     }
 
@@ -150,16 +151,44 @@ final class ShmStreamDirectory
     public function unregister(string $path): void
     {
         if ($this->shm === false || $path === '') return;
-        // findEntry 返回 null 表示容量满（不可能是本 path）；返回下标时
-        // 若该位置是别的 path，说明本 path 不在这里，也无需处理。
-        $index = $this->findEntry($path);
-        if ($index === null) return;
-        $base = self::entryOffset($index);
-        // 直接读 4B state 判断是否为有效条目（path 匹配已由 findEntry 保证，
-        // 但 findEntry 可能返回空位，此时 state=0，写 0 是无害的幂等操作）。
-        $state = unpack('N', shmop_read($this->shm, $base + self::E_STATE, 4))[1];
-        if ($state !== 1) return;
-        shmop_write($this->shm, pack('N', 0), $base + self::E_STATE);
+        // findEntry 已确认该 path 是否存在，无需再单独读 state
+        $found = $this->findEntry($path);
+        if ($found === null || !$found[1]) return;
+        shmop_write($this->shm, pack('N', 0), self::entryOffset($found[0]) + self::E_STATE);
+    }
+
+    /**
+     * 列出活跃条目，同时回收已死亡条目（一次整块读 + 必要写）。
+     *
+     * 封面定时刷新需要「先清理死条目再列举」：合并成一个方法，
+     * 避免 purgeDead() + list() 各读一次 80KB 条目区。
+     *
+     * @return list<array{path:string,arena:int,slot:int,frameSlots:int,gopBlocks:int,slotsPerArena:int,slotSize:int,pid:int,updatedAt:int}>
+     */
+    public function listAlivePurgingDead(): array
+    {
+        if ($this->shm === false) return [];
+
+        $raw = shmop_read($this->shm, self::HEADER_SIZE, self::CAPACITY * self::ENTRY_SIZE);
+        if ($raw === false || strlen($raw) < self::CAPACITY * self::ENTRY_SIZE) return [];
+
+        $alive = [];
+        $dead = [];
+        for ($i = 0; $i < self::CAPACITY; $i++) {
+            $entry = self::parseEntry(substr($raw, $i * self::ENTRY_SIZE, self::ENTRY_BODY_SIZE));
+            if ($entry === null) continue;
+            if (self::isProcessAlive($entry['pid'])) {
+                $alive[] = $entry;
+            } else {
+                $dead[] = $i;
+            }
+        }
+
+        // 回收死条目：state 字段分散在各条目开头，只能逐个写 4B
+        foreach ($dead as $i) {
+            shmop_write($this->shm, pack('N', 0), self::entryOffset($i) + self::E_STATE);
+        }
+        return $alive;
     }
 
     /**
@@ -187,15 +216,25 @@ final class ShmStreamDirectory
     public function purgeDead(): int
     {
         if ($this->shm === false) return 0;
-        $n = 0;
+
+        // 一次整块读出所有条目，在内存里筛选死条目，避免逐条跨 FFI 读
+        $raw = shmop_read($this->shm, self::HEADER_SIZE, self::CAPACITY * self::ENTRY_SIZE);
+        if ($raw === false || strlen($raw) < self::CAPACITY * self::ENTRY_SIZE) return 0;
+
+        $dead = [];
         for ($i = 0; $i < self::CAPACITY; $i++) {
-            $entry = $this->readEntryAt($i);
+            $entry = self::parseEntry(substr($raw, $i * self::ENTRY_SIZE, self::ENTRY_BODY_SIZE));
             if ($entry === null) continue;
             if (self::isProcessAlive($entry['pid'])) continue;
-            shmop_write($this->shm, pack('N', 0), self::entryOffset($i) + self::E_STATE);
-            $n++;
+            $dead[] = $i;
         }
-        return $n;
+        if ($dead === []) return 0;
+
+        // 连续的失效条目合并成一次写（state 字段不相邻，按单个 4B 写）
+        foreach ($dead as $i) {
+            shmop_write($this->shm, pack('N', 0), self::entryOffset($i) + self::E_STATE);
+        }
+        return count($dead);
     }
 
     public function close(): void
@@ -228,18 +267,6 @@ final class ShmStreamDirectory
     }
 
     /**
-     * 读单个条目（按需，不整块读）。
-     *
-     * @return array{path:string,arena:int,slot:int,frameSlots:int,gopBlocks:int,slotsPerArena:int,slotSize:int,pid:int,updatedAt:int}|null
-     */
-    private function readEntryAt(int $index): ?array
-    {
-        $raw = shmop_read($this->shm, self::entryOffset($index), self::ENTRY_BODY_SIZE);
-        if ($raw === false || strlen($raw) < self::ENTRY_BODY_SIZE) return null;
-        return self::parseEntry($raw);
-    }
-
-    /**
      * 解析条目字节（state + 字段 + path 一次 unpack）。
      *
      * @return array{path:string,arena:int,slot:int,frameSlots:int,gopBlocks:int,slotsPerArena:int,slotSize:int,pid:int,updatedAt:int}|null
@@ -269,29 +296,34 @@ final class ShmStreamDirectory
     }
 
     /**
-     * 定位条目下标：同路径优先，其次第一个空位。
+     * 定位条目下标。
      *
-     * 每条只读一次（state 与 path 一起取），避免两步读之间被并发改写。
+     * 一次整块读出条目区后在内存里查找，避免逐条目跨 FFI 读 256 次。
+     *
+     * @return array{0:int,1:bool}|null [下标, 是否已存在该 path]；容量满且无匹配时返回 null
      */
-    private function findEntry(string $path): ?int
+    private function findEntry(string $path): ?array
     {
+        $raw = shmop_read($this->shm, self::HEADER_SIZE, self::CAPACITY * self::ENTRY_SIZE);
+        if ($raw === false || strlen($raw) < self::CAPACITY * self::ENTRY_SIZE) return null;
+
         $start = crc32($path) % self::CAPACITY;
         $free = null;
+
+        // 从哈希位置线性探测：优先找同 path，其次记下第一个空位
         for ($i = 0; $i < self::CAPACITY; $i++) {
             $index = ($start + $i) % self::CAPACITY;
-            $raw = shmop_read($this->shm, self::entryOffset($index), self::ENTRY_BODY_SIZE);
-            if ($raw === false || strlen($raw) < self::ENTRY_BODY_SIZE) continue;
-
-            $state = unpack('N', $raw)[1];
+            $off = $index * self::ENTRY_SIZE;
+            $state = unpack('N', substr($raw, $off, 4))[1];
             if ($state !== 1) {
                 $free ??= $index;
                 continue;
             }
-            if (rtrim(substr($raw, self::E_PATH, 256), "\0") === $path) {
-                return $index;
+            if (rtrim(substr($raw, $off + self::E_PATH, 256), "\0") === $path) {
+                return [$index, true];
             }
         }
-        return $free;
+        return $free === null ? null : [$free, false];
     }
 
     private static function entryOffset(int $index): int

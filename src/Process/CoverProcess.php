@@ -84,8 +84,9 @@ final class CoverProcess
             return;
         }
         try {
-            $dir->purgeDead();
-            $entries = $dir->list(true);
+            // 一次整块读完成「回收死条目 + 列举活跃流」，
+            // 避免 purgeDead() + list() 各读一次 80KB 条目区。
+            $entries = $dir->listAlivePurgingDead();
         } finally {
             $dir->close();
         }
@@ -144,12 +145,15 @@ final class CoverProcess
                 $slot,
                 $slotsPerArena
             );
-            if (!$bus->validate()) {
+            // 一次读完整段头 364B：同时完成「归属校验 + 发布进度 + 编码类型判定」。
+            // 若先 validate() 再 seqState() 会读两次（264B + 92B），
+            // 封面每 60s 每流一次，读整块 364B 的绝对开销更小。
+            $h = $bus->header();
+            if ($h['magic'] !== 'MSFR' || $h['path'] !== $path) {
                 $bus->close();
                 return;
             }
 
-            $h = $bus->seqState();
             $keySeq = $h['lastKeySeq'];
             $writeSeq = $h['writeSeq'];
 
