@@ -27,12 +27,16 @@
 |---|---|
 | 推流池 | 端口 **1935**，`reusePort`，N 个 ingest worker |
 | HTTP-FLV 推流 | 端口 **18081** |
+| WS-FLV 推流 | 端口 **18081**，WebSocket 二进制帧承载 FLV 字节流 |
 | 播放池 | 端口 **18080**，`reusePort`，M 个 play worker |
 | RTMP 播放 | 端口 **1936** |
 | 录像 | `recordCount` 个独立进程，无监听端口 |
+| 回放池 | 端口 **18082**，`playbackCount` 个独立进程，只读索引与分段文件 |
+| 封面截图 | `coverCount` 个独立进程，无监听端口；按 `crc32(path) % coverCount` 分片 |
 | 注册中心 | 端口 **18090**，单实例 control |
 | 管理后台 | 端口 **18099**，admin 进程提供静态页面、管理 API 与录像回放 |
 | 帧跨进程 | 共享内存帧总线；play/record 自适应刷帧（有帧 0 间隔 / 无帧退避 10ms），play 由播放端驱动启停 |
+| 流发现 | 共享内存流目录（生产者登记 arena/slot 布局），cover 据此自发现，不依赖 control |
 | 流注册与统计 | control 注册表；ingest 上报流详情，admin 查询聚合结果 |
 | 跨机器扩展 | 不支持 |
 

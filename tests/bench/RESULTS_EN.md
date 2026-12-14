@@ -15,6 +15,29 @@ native multi-process).
 > rtmpstress and sb_rtmp_publish has been removed (conclusions remain in
 > "Deprecated benchmark tools").
 
+## 2026-12-14 shared-memory write optimization (same-machine A/B)
+
+`SharedMemoryFrameBus::write()` now maintains publish progress (`writeSeq` /
+`lastKeySeq` / `dataWrite` / `gopBroken`) locally in the producer instead of
+re-reading the segment header on every frame:
+
+| Metric | Before | After |
+|---|---:|---:|
+| shm read per frame | 364 B | **0 B** |
+| shm write per frame | 364 B | **20 B** |
+
+Same-machine A/B (master vs optimized, `MP_CPU_AFFINITY=1`):
+
+| Scenario | Streams | master CPU | optimized CPU | master throughput | optimized throughput |
+|---|---:|---:|---:|---:|---:|
+| Fixed load | 2000 | 48.9% | **48.8%** | 8.50 Gbps | 8.50 Gbps |
+| Ramp to saturation | 6400 | 50.6% | **50.3%** | 23.08 Gbps | 23.29 Gbps |
+
+The 2000-stream figure is the mean of 3 runs (master 48.0/48.8/50.0,
+optimized 48.6/48.8/48.9). Neither tier regressed; the saturated tier is
+marginally better. Below saturation the difference is within measurement
+noise (±1–2pp).
+
 ## 2026-12-03 07/08 implementation regression (calibrated client)
 
 The earlier push command using **400 streams per ffmpeg** produced low per-stream
