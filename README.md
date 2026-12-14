@@ -8,7 +8,7 @@
 [![Latest Release](https://img.shields.io/github/v/release/wy3/media-server?color=green)](https://github.com/wy3/media-server/releases)
 [![Website](https://img.shields.io/badge/website-wy3.github.io%2Fmedia--server-2563eb)](https://wy3.github.io/media-server/)
 
-> A media server built on [Workerman](https://www.workerman.net), implemented in PHP: RTMP/HTTP-FLV ingest, RTMP / HTTP-FLV / WS-FLV playback, fMP4 recording and time-range playback, plus a built-in admin console.
+> A media server built on [Workerman](https://www.workerman.net), implemented in PHP: RTMP / HTTP-FLV / WS-FLV ingest, RTMP / HTTP-FLV / WS-FLV playback, fMP4 recording and time-range playback, server-side cover snapshots, plus a built-in admin console.
 
 📺 Project site (screenshots and benchmark data): https://wy3.github.io/media-server/ · [简体中文](https://wy3.github.io/media-server/zh/)
 

@@ -8,7 +8,7 @@
 [![Latest Release](https://img.shields.io/github/v/release/wy3/media-server?color=green)](https://github.com/wy3/media-server/releases)
 [![Website](https://img.shields.io/badge/website-wy3.github.io%2Fmedia--server-2563eb)](https://wy3.github.io/media-server/)
 
-> 基于 [Workerman](https://www.workerman.net) 实现的 PHP 流媒体服务器：RTMP / HTTP-FLV 推流接入，RTMP / HTTP-FLV / WS-FLV 播放，fMP4 录像与指定时间回放，内置管理后台。
+> 基于 [Workerman](https://www.workerman.net) 实现的 PHP 流媒体服务器：RTMP / HTTP-FLV / WS-FLV 推流接入，RTMP / HTTP-FLV / WS-FLV 播放，fMP4 录像与指定时间回放，服务端封面截图，内置管理后台。
 
 📺 项目主页（含界面预览与压测数据）：https://wy3.github.io/media-server/zh/ · [English](https://wy3.github.io/media-server/)
 
