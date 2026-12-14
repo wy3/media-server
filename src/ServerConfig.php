@@ -39,6 +39,12 @@ final class ServerConfig
     public static int $playbackHttpPort = 18082;
     public static int $playbackCount = 2;
 
+    // ── 封面进程池（cover）──
+    public static int $coverCount = 1;
+
+    /** 封面刷新周期（秒，MP_COVER_REFRESH_INTERVAL） */
+    public static int $coverRefreshInterval = 60;
+
     // ── 注册中心进程（control）──
     public static string $registryHost = '0.0.0.0';
     public static int $registryPort = 18090;
@@ -81,6 +87,8 @@ final class ServerConfig
             'MP_PLAYBACK_HTTP_HOST' => &self::$playbackHttpHost,
             'MP_PLAYBACK_HTTP_PORT' => &self::$playbackHttpPort,
             'MP_PLAYBACK_COUNT' => &self::$playbackCount,
+            'MP_COVER_COUNT' => &self::$coverCount,
+            'MP_COVER_REFRESH_INTERVAL' => &self::$coverRefreshInterval,
             'MP_REGISTRY_HOST' => &self::$registryHost,
             'MP_REGISTRY_PORT' => &self::$registryPort,
             'MP_REGISTRY_CLIENT_ADDR' => &self::$registryClientAddr,

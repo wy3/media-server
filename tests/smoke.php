@@ -36,6 +36,7 @@ use MediaServer\Utils\StreamRegistryClient;
 use Evenement\EventEmitterTrait;
 use MediaServer\Http\ExtHttpProtocol;
 use MediaServer\Http\RequestBodyStream;
+use MediaServer\Http\PushInputStream;
 use Workerman\Connection\TcpConnection;
 use Workerman\Events\Select;
 
@@ -246,21 +247,21 @@ $bus = new SharedMemoryFrameBus($shmPath, 32, 4, true, $smokeArena, 0, 4);
 $keyPayload = str_repeat('K', 2048);
 $smallPayload = str_repeat('P', 256);
 check('I 帧写入成功', $bus->write($keyPayload, true) > 0);
-$keySeq = $bus->writeSeq();
+$keySeq = $bus->seqState()['writeSeq'];
 $lastSmallSeq = 0;
 for ($i = 0; $i < 7; $i++) {
     $lastSmallSeq = $bus->write($smallPayload);
 }
 check('环满时 write 返回 0', ($ret = $bus->write(str_repeat('B', 384))) === 0, 'got ' . $ret);
-check('环满时 writeSeq 不推进', $bus->writeSeq() === $lastSmallSeq);
+check('环满时 writeSeq 不推进', $bus->seqState()['writeSeq'] === $lastSmallSeq);
 $keyFrameData = $bus->read($keySeq);
 check('环满不覆盖 I 帧', $keyFrameData !== null && $keyFrameData['payload'] === $keyPayload);
-check('环满后当前 GOP 标记为 broken', $bus->gopBroken() === true);
+check('环满后当前 GOP 标记为 broken', $bus->seqState()['gopBroken'] === 1);
 check('broken GOP 后续小帧不再写入', $bus->write(str_repeat('S', 128)) === 0);
-check('broken GOP writeSeq 不推进', $bus->writeSeq() === $lastSmallSeq);
+check('broken GOP writeSeq 不推进', $bus->seqState()['writeSeq'] === $lastSmallSeq);
 $recoverySeq = $bus->write(str_repeat('K2', 1024), true);
 check('下一个 I 帧恢复写入', $recoverySeq > $lastSmallSeq);
-check('下一个 I 帧清除 broken 状态', $bus->gopBroken() === false);
+check('下一个 I 帧清除 broken 状态', $bus->seqState()['gopBroken'] === 0);
 check('恢复后可写普通帧', $bus->write(str_repeat('S', 128)) > $recoverySeq);
 $bus->destroy();
 
@@ -331,6 +332,25 @@ $closeStream->on('error', static function (Throwable $e) use (&$closeError): voi
 });
 ExtHttpProtocol::onClose($closeConn);
 check('连接关闭触发 bodyStream 清理', $closeError !== null);
+
+echo "== PushInputStream（WS-FLV 推流输入） ==\n";
+$pushStream = new PushInputStream();
+$buffered = [];
+$pushStream->push('a');
+$pushStream->push('b');
+$pushStream->on('data', static function (string $data) use (&$buffered): void {
+    $buffered[] = $data;
+});
+check('push 前缓存的字节在绑定监听器后回放', $buffered === ['a', 'b'], json_encode($buffered));
+$pushStream->push('c');
+check('push 直接触发 data', $buffered === ['a', 'b', 'c'], json_encode($buffered));
+$closed = false;
+$pushStream->on('close', static function () use (&$closed): void { $closed = true; });
+$pushStream->end();
+check('end 触发 close', $closed);
+check('end 后 isEnded', $pushStream->isEnded());
+$pushStream->push('ignored');
+check('end 后 push 被忽略', $buffered === ['a', 'b', 'c'], json_encode($buffered));
 
 echo "== 录像路径与索引 ==\n";
 check('sanitizePath 归一斜杠', RecorderManager::sanitizePath('/live/cam1') === 'live_cam1');

@@ -620,14 +620,28 @@ class SharedMemoryFrameBusConsumer
 
         $seg = $this->segments[$key] ?? null;
         if ($seg === null) return 0;
-        $writeSeq = $seg->writeSeq();
 
-        // 序列头（专用槽）作为流的首批帧喂给回调；缺的后续刷帧补喂
-        $seqSlots = [1 => $seg->readMeta(), 2 => $seg->readAvcSequence(), 4 => $seg->readHevcSequence(), 3 => $seg->readAacSequence()];
-        foreach ($seqSlots as $specialId => $sf) {
+        // 一次取发布进度快照：writeSeq 作为本轮读取上界，gopBroken/lastKeySeq 供循环内使用。
+        // 循环内不再重复读段头（每帧 2 次 → 每轮 1 次）。
+        $h = $seg->seqState();
+        $writeSeq = $h['writeSeq'];
+        $gopBroken = $h['gopBroken'] === 1;
+        $lastKeySeq = $h['lastKeySeq'];
+
+        // 序列头（专用槽）作为流的首批帧喂给回调；缺的后续刷帧补喂。
+        // 先看 seqFed 标记，只有还没喂过的槽才去读——避免每轮读 4×64KB
+        // （实际只用到槽头 28 字节，载荷只在首次需要）。
+        $seqSlots = [
+            1 => SharedMemoryFrameBus::SEQ_META,
+            2 => SharedMemoryFrameBus::SEQ_AVC,
+            4 => SharedMemoryFrameBus::SEQ_HEVC,
+            3 => SharedMemoryFrameBus::SEQ_AAC,
+        ];
+        foreach ($seqSlots as $specialId => $slot) {
             if (microtime(true) >= $deadline || $sent >= $maxFrames) break;
-            if ($sf === null) { unset($this->seqFed[$key][$specialId]); continue; }
             if ($this->seqFed[$key][$specialId] ?? false) continue;
+            $sf = $seg->readSeqSlot($slot);
+            if ($sf === null) { unset($this->seqFed[$key][$specialId]); continue; }
             $this->seqFed[$key][$specialId] = true;
             foreach ($this->anyCallbacks as $cb) {
                 $cb($path, $sf['payload'], $sf['seq'], $sf['isKey'], $sf['frameType'], $sf['timestamp'], $sf['special']);
@@ -661,8 +675,8 @@ class SharedMemoryFrameBusConsumer
         while ($this->lastReadSeq[$key] < $writeSeq) {
             if (microtime(true) >= $deadline || $sent >= $maxFrames) break;
             $seq = $this->lastReadSeq[$key] + 1;
-            if ($seg->gopBroken()) {
-                $this->lastReadSeq[$key] = max($this->lastReadSeq[$key], $seg->lastKeySeq());
+            if ($gopBroken) {
+                $this->lastReadSeq[$key] = max($this->lastReadSeq[$key], $lastKeySeq);
                 continue;
             }
             $frame = $seg->read($seq);
@@ -672,7 +686,7 @@ class SharedMemoryFrameBusConsumer
                     logger()->warning('[consumer] {path} seq={seq} unreadable (overwritten?), resync to next keyframe', ['path' => $path, 'seq' => $seq]);
                     $this->gapWarned[$key] = $seq;
                 }
-                $this->lastReadSeq[$key] = max($this->lastReadSeq[$key], $seg->lastKeySeq());
+                $this->lastReadSeq[$key] = max($this->lastReadSeq[$key], $lastKeySeq);
                 continue;
             }
 

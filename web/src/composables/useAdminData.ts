@@ -1,5 +1,5 @@
 import { useAdminStore } from '@/stores/admin'
-import type { MonitorSnapshot, PlayCount, RecordFile, ServerStats, Settings, StreamInfo } from '@/types'
+import type { MonitorSnapshot, PlayCount, RecordFile, ServerStats, Settings, StreamInfo, CoverInfo } from '@/types'
 import { createApi } from './useApi'
 
 export function useAdminData() {
@@ -55,5 +55,13 @@ export function useAdminData() {
     return await api<Record<string, boolean>>('adminRecordList')
   }
 
-  return { store, api, loadSettings, refreshDashboard, refreshLive, applySnapshot, records, kick, setRecordEnabled, recordSwitches }
+  async function listCovers(): Promise<Record<string, CoverInfo>> {
+    return await api<Record<string, CoverInfo>>('listCovers')
+  }
+
+  async function refreshCover(path: string): Promise<void> {
+    await api('refreshCover', { path })
+  }
+
+  return { store, api, loadSettings, refreshDashboard, refreshLive, applySnapshot, records, kick, setRecordEnabled, recordSwitches, listCovers, refreshCover }
 }

@@ -37,6 +37,12 @@ class SharedMemoryFrameBusPublisher implements FrameBusInterface
     /** @var array<string, int> path => 上次告警的 GOP 帧数 */
     private array $dropWarnedAt = [];
 
+    /** 共享内存流目录（生产者登记/注销段布局，供任意进程自发现） */
+    private ?ShmStreamDirectory $directory = null;
+
+    /** 单个 slot 的字节数（由构造参数推导，登记到目录时下发） */
+    private int $slotSize;
+
     /**
      * @param int $frameSlots 帧索引槽数（可容纳帧数）
      * @param int $dataKb 单个 GOP 环容量 KB
@@ -45,6 +51,10 @@ class SharedMemoryFrameBusPublisher implements FrameBusInterface
         private readonly int $frameSlots = 0,   // 0=默认 200
         private readonly int $dataKb = 0        // 0=默认 2048KB
     ) {
+        // 与 SharedMemoryFrameBus 的 slot 布局保持一致：段头 + 4 个序列头槽 + 帧索引 + GOP 环
+        $fs = $this->frameSlots > 0 ? $this->frameSlots : 200;
+        $gb = $this->dataKb > 0 ? (int)ceil($this->dataKb * 1024 / 4096) : 512;
+        $this->slotSize = 4096 + 4 * 65536 + $fs * 40 + $gb * 4096;
     }
 
     public function publish(MediaFrame $frame, PublishStreamInterface $publisher): void
@@ -63,6 +73,17 @@ class SharedMemoryFrameBusPublisher implements FrameBusInterface
                 (int)$layout['arena'],
                 (int)$layout['slot'],
                 isset($layout['slotsPerArena']) ? max(1, (int)$layout['slotsPerArena']) : 0
+            );
+            // 段布局登记到共享内存目录：cover 等消费者无需 control 下发即可自发现
+            $this->directory ??= ShmStreamDirectory::open(true);
+            $this->directory?->register(
+                $path,
+                (int)$layout['arena'],
+                (int)$layout['slot'],
+                $this->segments[$path]->frameSlots(),
+                $this->segments[$path]->gopBlocks(),
+                isset($layout['slotsPerArena']) ? max(1, (int)$layout['slotsPerArena']) : 0,
+                $this->slotSize
             );
         }
 
@@ -123,6 +144,9 @@ class SharedMemoryFrameBusPublisher implements FrameBusInterface
      */
     public function notifyStreamEnd(string $path): void
     {
+        // 先从共享内存目录注销，避免消费者继续看到已结束的流
+        $this->directory?->unregister($path);
+
         unset(
             $this->segments[$path],
             $this->gopCount[$path],

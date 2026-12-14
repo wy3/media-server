@@ -16,6 +16,7 @@ require_once __DIR__ . '/src/functions.php';
 
 use MediaServer\Process\AdminProcess;
 use MediaServer\Process\ControlProcess;
+use MediaServer\Process\CoverProcess;
 use MediaServer\Process\IngestProcess;
 use MediaServer\Process\PlayProcess;
 use MediaServer\ServerConfig;
@@ -69,6 +70,15 @@ if (ServerConfig::$recordCount > 0) {
         ServerConfig::$registryClientAddr
     );
     $recordWorker->count = ServerConfig::$recordCount;
+}
+
+// cover：封面截图 worker（无监听端口；由 control 定时器/手动触发）
+if (ServerConfig::$coverCount > 0) {
+    $coverWorker = CoverProcess::run(
+        ServerConfig::$registryClientAddr,
+        __DIR__ . '/public/covers'
+    );
+    $coverWorker->count = ServerConfig::$coverCount;
 }
 
 AdminProcess::run(ServerConfig::$adminHttpPort, ServerConfig::$adminHttpHost, __DIR__ . '/record', ServerConfig::$registryClientAddr);

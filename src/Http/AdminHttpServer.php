@@ -108,6 +108,10 @@ class AdminHttpServer extends HttpWMServer
             $this->handleApi($request);
             return;
         }
+        if ($path === '/covers' || strpos($path, '/covers/') === 0) {
+            $this->serveCover($request, $path);
+            return;
+        }
         if ($path === '/admin' || $path === '/admin/' || strpos($path, '/admin/') === 0) {
             if (strpos($path, '/admin/assets/') === 0) {
                 $asset = self::$publicPath . '/admin' . substr($path, strlen('/admin'));
@@ -233,10 +237,28 @@ class AdminHttpServer extends HttpWMServer
     }
 
     /**
+     * 封面静态文件：/covers/<文件名>，仅允许字母数字与 _ - .，防路径穿越。
+     */
+    protected function serveCover(Request $request, string $path): void
+    {
+        $name = substr($path, strlen('/covers/'));
+        if ($name === '' || !preg_match('/^[A-Za-z0-9_\-\.]+$/', $name)) {
+            $request->connection->send(new Response(404, [], '404 Not Found'));
+            return;
+        }
+        $file = self::$publicPath . '/covers/' . $name;
+        if (!is_file($file)) {
+            $request->connection->send(new Response(404, [], '404 Not Found'));
+            return;
+        }
+        $request->connection->send((new Response())->withFile($file));
+    }
+
+    /**
      * 判断 API 是否由 admin 进程本地处理。
      *
      * getSettings / listRecordFiles 依赖 admin 进程本地配置与录像索引，
-     * control 没有这些数据；其余流/统计类 API 才代理到 control。
+     * control 没有这些数据；其余流/统计/封面类 API 才代理到 control。
      *
      * @param string $name API 名称
      * @return bool

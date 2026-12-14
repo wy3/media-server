@@ -6,12 +6,18 @@ composer.lock
 /record/
 /public/record/
 
+# 封面截图（cover 进程动态生成）
+/public/covers/
+
 # Vue 前端源码依赖；构建产物 public/admin 提交到仓库
 /web/node_modules/
 /web/dist/
 
 # E2E 测试产物
 /tests/tmp/
+
+# 演示项目的依赖包
+/tests/gopro-telemetry-demo/node_modules/
 .workbuddy/check_pdo.sh
 .workbuddy/check_sqlite_hgfs.sh
 .workbuddy/ms.bundle

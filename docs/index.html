@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PHP Media Server · A media server implemented in PHP (RTMP / HTTP-FLV / WS-FLV)</title>
-<meta name="description" content="A media server on Workerman, implemented in PHP: RTMP / HTTP-FLV ingest, RTMP / HTTP-FLV / WS-FLV playback, fMP4 recording with millisecond-precise replay, a bilingual admin console, and native multi-worker deployment. 6000 pull / 6400 push streams.">
+<meta name="description" content="A media server on Workerman, implemented in PHP: RTMP / HTTP-FLV / WS-FLV ingest, RTMP / HTTP-FLV / WS-FLV playback, fMP4 recording with millisecond-precise replay, server-side cover snapshots, a bilingual admin console, and native multi-worker deployment. 6000 pull / 6400 push streams.">
 <meta name="keywords" content="PHP media server, RTMP server, HTTP-FLV, WS-FLV, H.265, HEVC, fMP4 recording, live streaming server, Workerman, PHP live streaming">
 <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
 <meta name="author" content="wy3">
@@ -16,7 +16,7 @@
 
 <meta property="og:site_name" content="PHP Media Server">
 <meta property="og:title" content="PHP Media Server · A media server implemented in PHP">
-<meta property="og:description" content="RTMP / HTTP-FLV ingest, RTMP / HTTP-FLV / WS-FLV playback, fMP4 recording with time-range replay, and a built-in admin console.">
+<meta property="og:description" content="RTMP / HTTP-FLV / WS-FLV ingest, RTMP / HTTP-FLV / WS-FLV playback, fMP4 recording with time-range replay, server-side cover snapshots, and a built-in admin console.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://wy3.github.io/media-server/">
 <meta property="og:image" content="https://wy3.github.io/media-server/screenshots/dashboard-en.png">
@@ -25,7 +25,7 @@
 <meta property="og:locale:alternate" content="zh_CN">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="PHP Media Server · A media server implemented in PHP">
-<meta name="twitter:description" content="RTMP / HTTP-FLV ingest, RTMP / HTTP-FLV / WS-FLV playback, fMP4 recording with time-range replay, and a built-in admin console.">
+<meta name="twitter:description" content="RTMP / HTTP-FLV / WS-FLV ingest, RTMP / HTTP-FLV / WS-FLV playback, fMP4 recording with time-range replay, server-side cover snapshots, and a built-in admin console.">
 <meta name="twitter:image" content="https://wy3.github.io/media-server/screenshots/dashboard-en.png">
 <meta name="theme-color" content="#070b14">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Cpath d='M13 10.5v11l9-5.5z' fill='white'/%3E%3C/svg%3E">
@@ -37,7 +37,7 @@
   "name": "PHP Media Server",
   "applicationCategory": "MultimediaApplication",
   "operatingSystem": "Linux, WSL",
-  "description": "A media server on Workerman, implemented in PHP: RTMP / HTTP-FLV ingest, RTMP / HTTP-FLV / WS-FLV playback, fMP4 recording with millisecond-precise replay, and a bilingual admin console.",
+  "description": "A media server on Workerman, implemented in PHP: RTMP / HTTP-FLV / WS-FLV ingest, RTMP / HTTP-FLV / WS-FLV playback, fMP4 recording with millisecond-precise replay, server-side cover snapshots, and a bilingual admin console.",
   "url": "https://wy3.github.io/media-server/",
   "codeRepository": "https://github.com/wy3/media-server",
   "downloadUrl": "https://github.com/wy3/media-server/releases",
@@ -50,7 +50,7 @@
     "priceCurrency": "USD"
   },
   "featureList": [
-    "RTMP / HTTP-FLV ingest",
+    "RTMP / HTTP-FLV / WS-FLV ingest",
     "RTMP / HTTP-FLV / WS-FLV playback",
     "H.264 / H.265 (HEVC) with AAC",
     "Real-time fMP4 recording with a segment index",
@@ -102,7 +102,7 @@
       <div class="hero-copy">
         <p class="eyebrow"><span class="dot"></span><span>PHP 8.2+ · Workerman · MIT</span></p>
         <h1>A media server<br><span class="grad">implemented in PHP</span></h1>
-        <p class="lead">RTMP / HTTP-FLV ingest, RTMP / HTTP-FLV / WS-FLV playback, fMP4 recording with millisecond-precise replay, plus a bilingual admin console. No FFmpeg transcode process or Node runtime required.</p>
+        <p class="lead">RTMP / HTTP-FLV / WS-FLV ingest, RTMP / HTTP-FLV / WS-FLV playback, fMP4 recording with millisecond-precise replay, server-side cover snapshots, plus a bilingual admin console. No FFmpeg transcode process or Node runtime required.</p>
         <div class="hero-cta">
           <a class="btn btn-primary" href="#start">Get started</a>
           <a class="btn btn-outline" href="https://github.com/wy3/media-server" target="_blank" rel="noopener">View on GitHub</a>
@@ -196,7 +196,7 @@
       <header class="section-head reveal">
         <p class="kicker">Scope</p>
         <h2>Features and scope</h2>
-        <p class="section-sub">Covers ingest, delivery, fMP4 recording, time-range replay, the admin console and automated tests.</p>
+        <p class="section-sub">Covers ingest, delivery, fMP4 recording, time-range replay, cover snapshots, the admin console and automated tests.</p>
       </header>
 
       <div class="cards">
@@ -212,8 +212,8 @@
           <span class="card-icon">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2.5" y="4.5" width="19" height="13" rx="2"/><path d="M8 21h8M12 17.5V21M10 8.5l4 2.5-4 2.5z"/></svg>
           </span>
-          <h3>Three playback protocols</h3>
-          <p>The same stream is served over RTMP, HTTP-FLV and WS-FLV, with disableAudio / disableVideo / disableGop query filters.</p>
+          <h3>Three ingest and playback protocols</h3>
+          <p>Ingest accepts RTMP, HTTP-FLV and WS-FLV; the same stream is served over RTMP, HTTP-FLV and WS-FLV, with disableAudio / disableVideo / disableGop query filters.</p>
         </article>
 
         <article class="card reveal">
@@ -238,6 +238,14 @@
           </span>
           <h3>Time-range replay</h3>
           <p>The /playback endpoint slices across segments and starts at the keyframe at or before start; mdat is streamed in chunks, so memory does not grow with clip length.</p>
+        </article>
+
+        <article class="card reveal">
+          <span class="card-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="m10 9 5 3-5 3z"/></svg>
+          </span>
+          <h3>Server-side cover snapshots</h3>
+          <p>Dedicated cover workers decode the latest keyframe through FFI + libav and write a JPEG, with no browser involved. Workers shard by publish-path hash, so no stream is captured twice; interval and worker count are configurable.</p>
         </article>
 
         <article class="card reveal">
@@ -331,10 +339,12 @@
       <div class="table-wrap reveal">
         <table class="perf-table"><caption>Process roles and default ports</caption><thead><tr><th>Process</th><th>Port</th><th>Responsibility</th></tr></thead><tbody>
         <tr><td>control</td><td>18090</td><td>Stream registry, events and stats aggregation</td></tr>
-        <tr><td>ingest</td><td>1935 / 18081</td><td>RTMP and HTTP-FLV ingest</td></tr>
+        <tr><td>ingest</td><td>1935 / 18081</td><td>RTMP, HTTP-FLV and WS-FLV ingest</td></tr>
         <tr><td>play</td><td>1936 / 18080</td><td>RTMP, HTTP-FLV and WS-FLV playback</td></tr>
         <tr><td>admin</td><td>18099</td><td>Admin console, management API and replay</td></tr>
         <tr><td>record</td><td>—</td><td>Independent fMP4 recording</td></tr>
+        <tr><td>cover</td><td>—</td><td>Server-side cover snapshots (FFI keyframe decode)</td></tr>
+        <tr><td>playback</td><td>18082</td><td>Time-range replay pool</td></tr>
         </tbody></table>
       </div>
       <div class="steps reveal" style="margin-top:18px">

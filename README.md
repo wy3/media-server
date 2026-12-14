@@ -8,7 +8,7 @@
 [![Latest Release](https://img.shields.io/github/v/release/wy3/media-server?color=green)](https://github.com/wy3/media-server/releases)
 [![Website](https://img.shields.io/badge/website-wy3.github.io%2Fmedia--server-2563eb)](https://wy3.github.io/media-server/)
 
-> A media server built on [Workerman](https://www.workerman.net), implemented in PHP: RTMP/HTTP-FLV ingest, RTMP / HTTP-FLV / WS-FLV playback, fMP4 recording and time-range playback, plus a built-in admin console.
+> A media server built on [Workerman](https://www.workerman.net), implemented in PHP: RTMP / HTTP-FLV / WS-FLV ingest, RTMP / HTTP-FLV / WS-FLV playback, fMP4 recording and time-range playback, server-side cover snapshots, plus a built-in admin console.
 
 📺 Project site (screenshots and benchmark data): https://wy3.github.io/media-server/ · [简体中文](https://wy3.github.io/media-server/zh/)
 
@@ -34,6 +34,7 @@
 - Ingest
   - RTMP push to the ingest listener (`rtmp://<host>:1935/<app>/<stream>` by default)
   - HTTP-FLV push via `POST` with chunked FLV body to the ingest HTTP listener (`:18081` by default)
+  - WS-FLV push via WebSocket binary frames carrying FLV bytes (`ws://<host>:18081/<app>/<stream>.flv`)
 - Playback
   - RTMP: the play listener (`rtmp://<host>:1936/<app>/<stream>` by default)
   - HTTP-FLV: the play HTTP listener (`http://<host>:18080/<app>/<stream>.flv` by default)
@@ -42,6 +43,17 @@
 - Supported codecs: H.264 / H.265 (HEVC) video, AAC audio
 - H.265 accepts both Enhanced RTMP (`codecId=0` + `hvc1` FourCC) and legacy `codecId=12`; the legacy format works with FFmpeg 6.x.
   - `FourCC`: a four-character code that identifies the video codec in Enhanced RTMP.
+
+### Cover thumbnails
+
+Server-side cover snapshots for live streams, decoded without a browser:
+
+- A dedicated `cover` worker pool decodes the latest keyframe via FFI/libav and writes a JPEG to `public/covers/`
+- Each cover worker shards by `crc32(path) % coverCount`, so one stream is always handled by exactly one process
+- Streams are discovered from a shared-memory directory, so cover refresh does not depend on the registry process being up
+- Refresh interval is configurable (`MP_COVER_REFRESH_INTERVAL`, default 60 s); `MP_COVER_COUNT` sets the worker count
+- Covers are served at `/covers/<name>.jpg`; the admin live table shows them with a manual refresh button
+- Supported codecs: H.264 and H.265 (HEVC). H.265 decoders buffer reordered frames, so the worker feeds several frames per capture
 
 ### Recording (experimental)
 
@@ -80,6 +92,7 @@ Playback runs in a dedicated worker pool on port 18082 by default, separated fro
 - Composer
 - Required for multi-process: `shmop` extension
   - Linux / WSL deployment is supported; `event` is optional and improves throughput
+- Cover snapshots additionally require the `ffi` extension plus the trimmed `libavcodec.so.60` / `libavutil.so.58` shipped under `vendor/ffmpeg/lib` (Linux only). Set `MP_COVER_COUNT=0` to run without them.
 - Running the E2E tests requires `ffmpeg` / `ffprobe`
 
 ## Quick Start
@@ -101,7 +114,7 @@ All services run in multi-process mode. Listen addresses/ports and process count
 | Playback | `$playbackHttpHost` / `$playbackHttpPort` | `0.0.0.0:18082` |
 | Registry | `$registryHost` / `$registryPort` | `0.0.0.0:18090` |
 
-Publish and playback have independent listeners. `$ingestCount` / `$playCount` / `$recordCount` / `$playbackCount` control worker counts; `MP_INGEST_*_PORT` / `MP_PLAY_*_PORT` / `MP_PLAYBACK_*_PORT` override the listen ports.
+Publish and playback have independent listeners. `$ingestCount` / `$playCount` / `$recordCount` / `$coverCount` / `$playbackCount` control worker counts; `MP_INGEST_*_PORT` / `MP_PLAY_*_PORT` / `MP_PLAYBACK_*_PORT` override the listen ports. Cover generation is toggled with `MP_COVER_COUNT` (set `0` to disable).
 
 Playback runs in a dedicated worker pool at `http://<host>:18082/playback/<app>/<stream>?start=<ms>&end=<ms>`; the admin process does not handle playback requests.
 
@@ -168,6 +181,14 @@ Edit `start.php`:
 \MediaServer\Admin\AdminAuth::$tokenTtl = 86400;                            // token TTL in seconds
 ```
 
+Cover snapshots are configured through environment variables:
+
+| Variable | Default | Description |
+|---|---|---|
+| `MP_COVER_COUNT` | `1` | Number of cover worker processes; `0` disables cover generation |
+| `MP_COVER_REFRESH_INTERVAL` | `60` | Refresh interval in seconds |
+| `MP_COVER_TRACE` | unset | Set to `1` to log each worker's shard assignment to `/tmp/cover_trace_<shardId>.log` |
+
 In production, always change the default credentials and put the admin console plus the playback endpoint behind a reverse proxy with access control.
 
 ## Recording and Playback
@@ -217,8 +238,12 @@ Every call except `login` requires a valid token, supplied via `X-Auth-Token`, `
 | `getSettings` | Current configuration (no secrets) | `[]` |
 | `adminRecordSet` | Set the recording switch for a stream | `[{path, enabled}]` |
 | `adminRecordList` | List all explicit recording switches | `[]` |
+| `listCovers` | Cover index (`path` → `{file, generatedAt, source}`) | `[]` |
+| `refreshCover` | Ask a cover worker to snapshot a stream immediately | `[{path}]` |
 
 Recording tasks are assigned centrally by control; each path has a single recorder at a time. Tasks carry a session id and epoch, and are reassigned if the owner process fails. Per-stream recording switches are persisted in SQLite and survive restarts.
+
+Cover images are served as static files at `/covers/<name>.jpg`. The filename is derived from the publish path by the same whitelist rule as recording directories, and the route only accepts names matching `^[A-Za-z0-9_\-\.]+$` to prevent path traversal.
 
 `GET /api?name=...&args=[...]` is also supported for read-only calls.
 
@@ -321,6 +346,15 @@ php tests/playback_e2e.php aonly      # run cases whose name matches
 
 Cases are data-driven — add an entry to `$CASES` in `tests/playback_e2e.php`. Each case cleans old recordings, pushes with ffmpeg, waits for segments to land, issues playback requests, then validates tracks and duration with `ffprobe` and performs a full decode pass with `ffmpeg`.
 
+**Cover snapshot tests** — Linux/WSL only (FFI + libav):
+
+```bash
+php tests/cover_decoder_standalone.php   # decode one keyframe to JPEG
+php tests/cover_e2e.php                  # control + cover workers end to end
+```
+
+`cover_e2e.php` starts a control process and a cover worker, writes an FLV-framed sequence header and keyframe into shared memory, triggers a refresh, then verifies the JPEG lands in `public/covers/` and the index is reported back.
+
 **Recording flow E2E test** — verifies control-assigned record tasks and per-stream switches:
 
 ```bash
@@ -336,14 +370,16 @@ src/
 ├── Admin/        Admin console auth (token based)
 ├── Flv/          FLV publish/play streams
 ├── Http/         HTTP server (live, playback, admin, static routing)
-├── MediaReader/  FLV tag parsing (AVC/AAC packets)
+├── MediaReader/  FLV tag parsing (AVC/AAC/HEVC packets)
+├── Process/      Per-role worker entry points (control/ingest/play/record/cover/admin/playback)
 ├── PushServer/   Publish/play stream interfaces
 ├── Recorder/     fMP4 muxer/recorder, playback slicer, MP4 parser, SQLite index
 ├── Rtmp/         RTMP protocol handling
-└── Utils/        Binary/HTTP/WS stream helpers
+└── Utils/        Binary/HTTP/WS helpers, shared-memory frame bus and stream directory
 public/admin/     Admin console SPA (Vue 3 build output, static files)
+public/covers/    Cover snapshots written by the cover workers (git-ignored)
 packages/         Vendored SabreAMF
-tests/            Playback and recording-flow E2E tests
+tests/            Playback, recording-flow and cover E2E tests
 tests/bench/      Performance benchmark suite (procedure + scripts + results)
 docs/screenshots/ Admin console screenshots used by the READMEs
 docs/multiprocess/ Multiprocess architecture design (split by topic)
@@ -355,8 +391,9 @@ record/           Recording output (git-ignored)
 - Only H.264 / H.265 (HEVC) + AAC streams are supported; other codecs may not work
 - Browser playback of H.265 depends on OS-level HEVC decoding: on Windows the "HEVC Video Extensions" package must be installed, macOS / iOS Safari support it natively, and Chrome / Edge use the system decoder. Without it the video silently renders black (no error), so pre-flight with `video.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"')`
 - H.265 push works with FFmpeg 6.x via legacy FLV codecId=12; FFmpeg 7.x is only needed for the Enhanced RTMP hvc1 variant
-- Multi-process deployment: control / ingest / play / record / admin / playback run as separate single-purpose workers; add play workers to scale playback and ingest workers to scale publishing
+- Multi-process deployment: control / ingest / play / record / cover / admin / playback run as separate single-purpose workers; add play workers to scale playback and ingest workers to scale publishing
 - Recording and time-range playback are experimental (task scheduling, per-stream switches, dedicated playback pool); they are not covered by the capacity benchmarks above, which run with recording disabled
+- Cover snapshots are Linux-only (FFI + libav); on other platforms set `MP_COVER_COUNT=0`. H.265 covers need several consecutive frames per capture because the decoder buffers reordered frames
 - The latency measurement method is only accurate to ±30 ms — it can detect order-of-magnitude degradation but not fine differences
 - Streams that add or drop a track mid-flight are not handled (a mid-stream track switch can corrupt the active segment)
 - The sample table for a playback request is built in memory, so very long ranges are best avoided; always bound `end` for long recordings

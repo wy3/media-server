@@ -14,6 +14,7 @@ require_once __DIR__ . '/src/functions.php';
 
 use MediaServer\Process\AdminProcess;
 use MediaServer\Process\ControlProcess;
+use MediaServer\Process\CoverProcess;
 use MediaServer\Process\IngestProcess;
 use MediaServer\Process\PlaybackProcess;
 use MediaServer\Process\PlayProcess;
@@ -91,6 +92,13 @@ switch ($process) {
             (int)($argv[2] ?? ServerConfig::$playbackHttpPort),
             $argv[3] ?? ServerConfig::$playbackHttpHost,
             $argv[4] ?? (__DIR__ . '/record')
+        );
+        break;
+
+    case 'cover':
+        CoverProcess::run(
+            $argv[2] ?? ServerConfig::$registryClientAddr,
+            $argv[3] ?? (__DIR__ . '/public/covers')
         );
         break;
 

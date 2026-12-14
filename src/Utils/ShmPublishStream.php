@@ -118,8 +118,9 @@ final class ShmPublishStream implements PublishStreamInterface
      */
     public function getGopCacheQueue(int $fromSeq = 0, ?int &$lastSentSeq = null): array
     {
-        $keySeq = $this->seg->lastKeySeq();
-        $writeSeq = $this->seg->writeSeq();
+        $h = $this->seg->seqState();
+        $keySeq = $h['lastKeySeq'];
+        $writeSeq = $h['writeSeq'];
         if ($keySeq <= 0 || $writeSeq <= 0) {
             $lastSentSeq = $fromSeq;
             return [];
@@ -163,16 +164,17 @@ final class ShmPublishStream implements PublishStreamInterface
      */
     public function hasCompleteGop(): bool
     {
-        $keySeq = $this->seg->lastKeySeq();
-        return !$this->seg->gopBroken() && $keySeq > 0 && $this->seg->writeSeq() > $keySeq;
+        $h = $this->seg->seqState();
+        return $h['gopBroken'] !== 1 && $h['lastKeySeq'] > 0 && $h['writeSeq'] > $h['lastKeySeq'];
     }
 
     public function getPublishStreamInfo(): array
     {
+        $h = $this->seg->seqState();
         return [
             'publishStreamPath' => $this->path,
-            'writeSeq' => $this->seg->writeSeq(),
-            'lastKeySeq' => $this->seg->lastKeySeq(),
+            'writeSeq' => $h['writeSeq'],
+            'lastKeySeq' => $h['lastKeySeq'],
         ];
     }
 }

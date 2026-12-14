@@ -8,7 +8,7 @@
 [![Latest Release](https://img.shields.io/github/v/release/wy3/media-server?color=green)](https://github.com/wy3/media-server/releases)
 [![Website](https://img.shields.io/badge/website-wy3.github.io%2Fmedia--server-2563eb)](https://wy3.github.io/media-server/)
 
-> 基于 [Workerman](https://www.workerman.net) 实现的 PHP 流媒体服务器：RTMP / HTTP-FLV 推流接入，RTMP / HTTP-FLV / WS-FLV 播放，fMP4 录像与指定时间回放，内置管理后台。
+> 基于 [Workerman](https://www.workerman.net) 实现的 PHP 流媒体服务器：RTMP / HTTP-FLV / WS-FLV 推流接入，RTMP / HTTP-FLV / WS-FLV 播放，fMP4 录像与指定时间回放，服务端封面截图，内置管理后台。
 
 📺 项目主页（含界面预览与压测数据）：https://wy3.github.io/media-server/zh/ · [English](https://wy3.github.io/media-server/)
 
@@ -34,6 +34,7 @@
 - 推流接入
   - RTMP：推流监听地址（默认 `rtmp://<host>:1935/<app>/<stream>`）
   - HTTP-FLV：`POST` + chunked FLV 请求体，推流 HTTP 监听地址（默认 `:18081`）
+  - WS-FLV：WebSocket 二进制帧承载 FLV 字节流（`ws://<host>:18081/<app>/<stream>.flv`）
 - 播放分发
   - RTMP：播放监听地址（默认 `rtmp://<host>:1936/<app>/<stream>`）
   - HTTP-FLV：播放 HTTP 监听地址（默认 `http://<host>:18080/<app>/<stream>.flv`）
@@ -41,6 +42,17 @@
   - 支持查询参数过滤：`disableAudio`、`disableVideo`、`disableGop`
 - 编解码支持：H.264 / H.265（HEVC）视频、AAC 音频
 - H.265 支持 Enhanced RTMP（`codecId=0` + `hvc1` FourCC）与旧版 `codecId=12` 两种封装。FourCC 是 Enhanced RTMP 中标识视频编码的四字符代码。
+
+### 封面截图
+
+服务端为直播流生成封面，无需浏览器参与解码：
+
+- 独立的 `cover` 进程池通过 FFI/libav 解码最新关键帧，写出 JPEG 到 `public/covers/`
+- 每个 cover 进程按 `crc32(path) % coverCount` 分片，同一路流始终只由一个进程处理
+- 流列表来自共享内存目录，封面刷新不依赖注册表进程在线
+- 刷新周期可配（`MP_COVER_REFRESH_INTERVAL`，默认 60 秒），`MP_COVER_COUNT` 设置进程数
+- 封面通过 `/covers/<文件名>.jpg` 访问，管理后台直播列表展示缩略图并提供手动刷新按钮
+- 支持 H.264 与 H.265（HEVC）。H.265 解码器有重排序缓冲，每次截图会连续送入多帧
 
 ### 录像（实验性）
 
@@ -78,6 +90,7 @@
 - PHP >= 8.2（已在 PHP 8.3 / 8.4 + Workerman 5.2 验证），扩展：`json`
 - Composer
 - 扩展：`shmop`（多进程共享内存）；支持 Linux / WSL 部署，`event` 可选且可提升吞吐
+- 封面截图额外需要 `ffi` 扩展，以及 `vendor/ffmpeg/lib` 下的精简 `libavcodec.so.60` / `libavutil.so.58`（仅 Linux）。不需要封面时设 `MP_COVER_COUNT=0`。
 - 运行 E2E 测试需要 `ffmpeg` / `ffprobe`
 
 ## 快速开始
@@ -99,7 +112,7 @@ php start.php
 | 录像回放 | `$playbackHttpHost` / `$playbackHttpPort` | `0.0.0.0:18082` |
 | 注册中心 | `$registryHost` / `$registryPort` | `0.0.0.0:18090` |
 
-推流与拉流各自独立监听。`$ingestCount` / `$playCount` / `$recordCount` / `$playbackCount` 控制 worker 数；环境变量 `MP_INGEST_*_PORT` / `MP_PLAY_*_PORT` / `MP_PLAYBACK_*_PORT` 可覆盖监听端口。
+推流与拉流各自独立监听。`$ingestCount` / `$playCount` / `$recordCount` / `$coverCount` / `$playbackCount` 控制 worker 数；环境变量 `MP_INGEST_*_PORT` / `MP_PLAY_*_PORT` / `MP_PLAYBACK_*_PORT` 可覆盖监听端口。封面生成用 `MP_COVER_COUNT` 开关（设 `0` 关闭）。
 
 录像回放运行在独立的 playback 进程池，地址为 `http://<host>:18082/playback/<app>/<stream>?start=<毫秒>&end=<毫秒>`；管理后台不处理回放请求。
 
@@ -166,6 +179,14 @@ Web 播放可配合 [mpegts.js](https://github.com/xqq/mpegts.js)、[Aliplayer](
 \MediaServer\Admin\AdminAuth::$tokenTtl = 86400;                            // token 有效期（秒）
 ```
 
+封面截图通过环境变量配置：
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `MP_COVER_COUNT` | `1` | 封面进程数；设为 `0` 关闭封面生成 |
+| `MP_COVER_REFRESH_INTERVAL` | `60` | 刷新周期（秒） |
+| `MP_COVER_TRACE` | 未设置 | 设为 `1` 时每个进程把分片处理记录写入 `/tmp/cover_trace_<shardId>.log` |
+
 生产环境请务必修改默认账号密码，并将管理后台与回放接口置于反向代理的访问控制之后。
 
 ## 录像与回放
@@ -215,8 +236,12 @@ X-Auth-Token: <token>
 | `getSettings` | 当前配置（不含敏感信息） | `[]` |
 | `adminRecordSet` | 设置某路流的录像开关 | `[{path, enabled}]` |
 | `adminRecordList` | 列出所有显式录像开关 | `[]` |
+| `listCovers` | 封面索引（`path` → `{file, generatedAt, source}`） | `[]` |
+| `refreshCover` | 通知封面进程立即为某路流截图 | `[{path}]` |
 
 录像任务由 control 统一分配，同一路流同一时间只有一个录像执行者；任务带会话标识和版本，执行进程故障时会重新分配。按流录像开关状态持久化在 SQLite，服务重启后保留。
+
+封面图片以静态文件形式提供：`/covers/<文件名>.jpg`。文件名由推流路径按与录像目录相同的白名单规则生成，路由只接受 `^[A-Za-z0-9_\-\.]+$` 的文件名，防止路径穿越。
 
 只读调用也支持 `GET /api?name=...&args=[...]`。
 
@@ -314,6 +339,15 @@ php tests/playback_e2e.php aonly      # 只运行名称匹配的用例
 
 用例为数据驱动，新增场景只需在 `tests/playback_e2e.php` 的 `$CASES` 中加一项。每个用例会清理旧录像、用 ffmpeg 推流、等待分段写入文件、发起回放请求，再用 `ffprobe` 校验轨道与时长、用 `ffmpeg` 做全量解码校验。
 
+**封面截图测试**（仅 Linux/WSL，依赖 FFI + libav）：
+
+```bash
+php tests/cover_decoder_standalone.php   # 单帧解码为 JPEG
+php tests/cover_e2e.php                  # control + cover 进程端到端
+```
+
+`cover_e2e.php` 会启动 control 与 cover 进程，把 FLV 封装的序列头与关键帧写入共享内存，触发刷新后校验 JPEG 落盘到 `public/covers/` 并回报索引。
+
 **录像流程 E2E 测试**（验证 control 任务分配与按流录像开关）：
 
 ```bash
@@ -329,14 +363,16 @@ src/
 ├── Admin/        管理后台鉴权（token）
 ├── Flv/          FLV 发布/播放流
 ├── Http/         HTTP 服务器（直播/回放/后台/静态文件路由）
-├── MediaReader/  FLV 标签解析（AVC/AAC 包）
+├── MediaReader/  FLV 标签解析（AVC/AAC/HEVC 包）
+├── Process/      各角色 worker 入口（control/ingest/play/record/cover/admin/playback）
 ├── PushServer/   推流/播放流接口
 ├── Recorder/     fMP4 封装与录像、回放切片、MP4 解析、SQLite 索引
 ├── Rtmp/         RTMP 协议处理
-└── Utils/        二进制/HTTP/WS 流工具
+└── Utils/        二进制/HTTP/WS 工具、共享内存帧总线与流目录
 public/admin/     管理后台 SPA（Vue 3 构建产物，静态文件）
+public/covers/    封面进程写出的截图（已 git 忽略）
 packages/         vendored SabreAMF
-tests/            回放与录像流程 E2E 测试
+tests/            回放、录像流程与封面 E2E 测试
 tests/bench/      性能基准测试套件（流程 + 脚本 + 结果）
 docs/screenshots/ README 使用的管理后台截图
 docs/multiprocess/ 多进程架构设计文档（按主题分册）
@@ -348,8 +384,9 @@ record/           录像输出目录（已 git 忽略）
 - 仅支持 H.264 / H.265（HEVC）+ AAC 编码流，其它编码可能无法正常工作
 - 浏览器播放 H.265 依赖操作系统的 HEVC 解码能力：Windows 需安装「HEVC 视频扩展」，macOS / iOS Safari 原生支持，Chrome / Edge 走系统硬解；未安装时画面会静默黑屏（无报错），建议后台用 `video.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"')` 预检
 - H.265 推流在 FFmpeg 6.x 下走 legacy FLV `codecId=12` 即可；FFmpeg 7.x 仅在需要 Enhanced RTMP `hvc1` 封装时才必需
-- 多进程部署：control / ingest / play / record / admin / playback 各为单用途 worker；增加 play worker 扩展拉流，增加 ingest worker 扩展推流
+- 多进程部署：control / ingest / play / record / cover / admin / playback 各为单用途 worker；增加 play worker 扩展拉流，增加 ingest worker 扩展推流
 - 录像与指定时间回放为实验性功能（任务调度、按流开关、独立回放进程池），不参与上面的容量基准测试（基准测试关闭录像）
+- 封面截图仅支持 Linux（依赖 FFI + libav），其它平台请设 `MP_COVER_COUNT=0`。H.265 封面每次截图需要连续送入多帧，因为解码器有重排序缓冲
 - 时延测试方法精度有限（±30ms），仅能检测数量级劣化，不能用于精细对比
 - 推流过程中增删轨道未做处理（中途切换轨道会损坏当前分段）
 - 回放请求的样本表在内存中构建，超长时间范围建议限制 `end`，避免内存与耗时膨胀

@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace MediaServer\Http;
 
-use Evenement\EventEmitter;
 use Workerman\Protocols\Http\Request;
 
 /**
@@ -12,15 +11,12 @@ use Workerman\Protocols\Http\Request;
  *
  * 协议层每收到一段原始 chunked 字节就调用 feed()，内部增量解析 chunk 边界，
  * 每解析出一个完整 chunk 立即 emit('data')；0-chunk 时 emit('end')/emit('close')。
+ * 通用的 push/end/fail 逻辑在 PushInputStream 基类中。
  */
-class RequestBodyStream extends EventEmitter
+class RequestBodyStream extends PushInputStream
 {
     private ?Request $request;
     private string $buffer = '';
-    private bool $ended = false;
-
-    /** @var list<string> 尚未有 data 监听器时缓存的已解析 chunk */
-    private array $pendingChunks = [];
 
     public function __construct(?Request $request = null, private readonly int $maxBufferSize = 10485760)
     {
@@ -109,59 +105,6 @@ class RequestBodyStream extends EventEmitter
             $this->buffer = \substr($this->buffer, $total);
             $this->push($payload);
         }
-    }
-
-    public function on($event, callable $listener)
-    {
-        $result = parent::on($event, $listener);
-        if ($event === 'data' && $this->pendingChunks !== []) {
-            foreach ($this->pendingChunks as $chunk) {
-                $this->emit('data', [$chunk]);
-            }
-            $this->pendingChunks = [];
-        }
-        return $result;
-    }
-
-    /**
-     * 推入一段已经解码好的 body 数据。
-     */
-    public function push(string $data): void
-    {
-        if ($this->ended || $data === '') {
-            return;
-        }
-        $listeners = $this->listeners('data');
-        if ($listeners === []) {
-            $this->pendingChunks[] = $data;
-            return;
-        }
-        $this->emit('data', [$data]);
-    }
-
-    public function end(): void
-    {
-        if ($this->ended) {
-            return;
-        }
-        $this->ended = true;
-        $this->emit('end');
-        $this->emit('close');
-    }
-
-    public function fail(\Throwable $e): void
-    {
-        if ($this->ended) {
-            return;
-        }
-        $this->ended = true;
-        $this->emit('error', [$e]);
-        $this->emit('close');
-    }
-
-    public function isEnded(): bool
-    {
-        return $this->ended;
     }
 
     /**

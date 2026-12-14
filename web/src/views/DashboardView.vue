@@ -26,8 +26,9 @@ const currentNic = computed(() => {
   const nics = s.value?.nics || []
   return nics.find(n => n.name === selectedNic.value) || null
 })
-const nicInBps = computed(() => currentNic.value?.inBps ?? s.value?.nicInBps ?? 0)
-const nicOutBps = computed(() => currentNic.value?.outBps ?? s.value?.nicOutBps ?? 0)
+// 后端 nicInBps/nicOutBps 是字节/秒，图表与文案统一用比特/秒
+const nicInBps = computed(() => (currentNic.value?.inBps ?? s.value?.nicInBps ?? 0) * 8)
+const nicOutBps = computed(() => (currentNic.value?.outBps ?? s.value?.nicOutBps ?? 0) * 8)
 
 watch(() => store.stats, () => {
   history.value.push({ time: Date.now(), in: nicInBps.value, out: nicOutBps.value })

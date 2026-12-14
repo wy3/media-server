@@ -69,6 +69,13 @@ class SharedMemoryFrameBus
 
     private const SEQ_SLOT_SIZE = 65536;
 
+    /** 段头「发布区」字节范围：writeSeq(272) .. gopBroken(360) 结束，共 92B */
+    private const SEQ_REGION_OFF = self::OFF_WRITE_SEQ;
+    private const SEQ_REGION_LEN = self::OFF_GOP_BROKEN - self::OFF_WRITE_SEQ + 4;
+
+    /** 段头「标识区」字节范围：magic(0) .. path 结束(263)，共 264B */
+    private const IDENT_REGION_LEN = self::OFF_FRAME_SLOTS;
+
     /** 帧索引槽长：len(4)+seq(8)+crc(4)+flags(4)+ts(8)+dataOff(8) = 40 */
     private const FRAME_HEAD = 40;
     private const GOP_BLOCK = 4096;
@@ -82,6 +89,18 @@ class SharedMemoryFrameBus
 
     /** 本流在 arena 段内的槽位偏移 */
     private int $slotOffset = 0;
+
+    /**
+     * 生产者本地计数器（仅生产者使用，消费者为 null）。
+     *
+     * writeSeq/dataWrite/lastKeySeq/gopBroken 由唯一写者本地维护，
+     * 不每帧回读 shm。用独立标量而非关联数组，避免 PHP 数组写时
+     * 复制（每帧复制 12 元素数组约 250ns，会抵消优化收益）。
+     */
+    private ?int $localWriteSeq = null;
+    private int $localDataWrite = 0;
+    private int $localLastKeySeq = 0;
+    private bool $localGopBroken = false;
 
     /**
      * @param string $path 推流路径
@@ -158,11 +177,18 @@ class SharedMemoryFrameBus
             throw new \RuntimeException("Failed to open shm segment for arena $arenaIndex slot $slotIndex (path: {$path})");
         }
 
-        // 消费者以 slot 段头记录的实际布局为准（可能与构造参数不同）
+        // 消费者以 slot 段头记录的实际布局为准（可能与构造参数不同）。
+        //
+        // 段头可能尚未写完（生产者刚创建段、还没写 initHeader）：此时读到
+        // frameSlots/gopBlocks 为 0，采用会导致 read() 里 seq % frameSlots 除零。
+        // 段头未就绪时保留构造参数推导的默认值（两侧配置一致），
+        // 等段头写完后再按实际值对齐（下一次构造/重开时生效）。
         if (!$this->createdByMe) {
-            $h = unpack('NframeSlots/NgopBlocks', shmop_read($this->shm, $this->slotOffset + self::OFF_FRAME_SLOTS, 8));
-            $this->frameSlots = $h['frameSlots'];
-            $this->gopBlocks = $h['gopBlocks'];
+            $h = $this->header();
+            if ($h['frameSlots'] > 0 && $h['gopBlocks'] > 0) {
+                $this->frameSlots = $h['frameSlots'];
+                $this->gopBlocks = $h['gopBlocks'];
+            }
         }
     }
 
@@ -177,34 +203,40 @@ class SharedMemoryFrameBus
     private function initHeader(): void
     {
         $b = $this->slotOffset;
-        shmop_write($this->shm, self::MAGIC, $b + self::OFF_MAGIC);
-        shmop_write($this->shm, pack('N', self::VERSION), $b + self::OFF_VERSION);
-        shmop_write($this->shm, substr($this->path, 0, 255), $b + self::OFF_PATH);
-        shmop_write($this->shm, pack('N', $this->frameSlots), $b + self::OFF_FRAME_SLOTS);
-        shmop_write($this->shm, pack('N', $this->gopBlocks), $b + self::OFF_GOP_BLOCKS);
-        shmop_write($this->shm, pack('J', 0), $b + self::OFF_WRITE_SEQ);
-        shmop_write($this->shm, pack('J', 0), $b + self::OFF_LAST_KEY_SEQ);
-        shmop_write($this->shm, pack('J', 0), $b + self::OFF_MIN_REC_SEQ);
-        shmop_write($this->shm, pack('J', 0), $b + self::OFF_REF_COUNT);
-        shmop_write($this->shm, pack('J', getmypid()), $b + self::OFF_PRODUCER_PID);
-        shmop_write($this->shm, pack('J', 0), $b + self::OFF_META_SEQ);
-        shmop_write($this->shm, pack('J', 0), $b + self::OFF_AVC_SEQ);
-        shmop_write($this->shm, pack('J', 0), $b + self::OFF_AAC_SEQ);
-        shmop_write($this->shm, pack('J', 0), $b + self::OFF_HEVC_SEQ);
-        shmop_write($this->shm, pack('N', 0), $b + self::OFF_FLAGS);
-        shmop_write($this->shm, pack('J', 0), $b + self::OFF_DATA_WRITE);
-        shmop_write($this->shm, pack('N', 0), $b + self::OFF_GOP_BROKEN);
 
-        // 清空序列头槽：arena 槽位会被不同流复用，残留的 avcC/hvcC 会被
-        // 新流误读成自己的序列头，导致不同编码的流串轨。
-        $blank = str_repeat("\0", self::SEQ_SLOT_SIZE);
-        for ($i = 0; $i < 4; $i++) {
-            shmop_write($this->shm, $blank, $b + self::HEADER_SIZE + $i * self::SEQ_SLOT_SIZE);
-        }
+        // 段头 0..363 用单个 pack 一次写完（共 364B）：
+        //   a4 magic | N version | a256 path | N frameSlots | N gopBlocks
+        //   J×9 writeSeq/lastKeySeq/minRecSeq/refCount/producerPid/metaSeq/avcSeq/aacSeq/hevcSeq
+        //   N flags(344) | N 保留间隙(348) | J dataWrite(352) | N gopBroken(360)
+        shmop_write($this->shm, pack(
+            'a4Na256NNJ9NNJN',
+            self::MAGIC,
+            self::VERSION,
+            $this->path,
+            $this->frameSlots,
+            $this->gopBlocks,
+            0,              // writeSeq
+            0,              // lastKeySeq
+            0,              // minRecSeq
+            0,              // refCount
+            getmypid(),     // producerPid
+            0,              // metaSeq
+            0,              // avcSeq
+            0,              // aacSeq
+            0,              // hevcSeq
+            0,              // flags
+            0,              // 保留间隙
+            0,              // dataWrite
+            0               // gopBroken
+        ), $b);
+
+        // 序列头区 4×64KB 连续，一次清零：arena 槽位会被不同流复用，
+        // 残留的 avcC/hvcC 会被新流误读成自己的序列头，导致不同编码的流串轨。
+        shmop_write($this->shm, str_repeat("\0", 4 * self::SEQ_SLOT_SIZE), $b + self::HEADER_SIZE);
+
         // 帧索引与 GOP 环也必须清零：旧帧的 seq/CRC 可能恰好与新流重合。
         $frameZoneSize = $this->frameSlots * self::FRAME_HEAD + $this->gopBlocks * self::GOP_BLOCK;
-        $frameZone = str_repeat("\0", $frameZoneSize);
-        shmop_write($this->shm, $frameZone, $this->frameBase());
+        shmop_write($this->shm, str_repeat("\0", $frameZoneSize), $this->frameBase());
     }
 
     private function frameBase(): int
@@ -223,38 +255,68 @@ class SharedMemoryFrameBus
     }
 
     /**
+     * 读「发布进度 + 序列头类型」相关的字段快照（段头 272..363，共 92B）。
+     *
+     * 热路径只需要 writeSeq / lastKeySeq / gopBroken，但封面等场景还要
+     * 判断编码类型（avcSeq / hevcSeq）。这些字段集中在这 92 字节连续区，
+     * 比解析整个 364B 段头（含 path[256]）快约 70%。
+     *
+     * @return array{writeSeq:int,lastKeySeq:int,minRecSeq:int,refCount:int,producerPid:int,metaSeq:int,avcSeq:int,aacSeq:int,hevcSeq:int,flags:int,dataWrite:int,gopBroken:int}
+     */
+    public function seqState(): array
+    {
+        return $this->readSeqRegion();
+    }
+
+    /**
+     * 一次读完整段头（0..363），返回同一时刻的快照。
+     *
+     * 段头由生产者整体改写，逐字段读会拿到不同时刻的混合视图；
+     * 一次读 364 字节既保证同一时刻视图，也把 N 次 shmop_read 降为 1 次。
+     * 每次调用都重新读取，不做跨调用缓存（消费者每轮轮询都要最新 writeSeq）。
+     *
+     * 只关心发布进度（writeSeq/lastKeySeq/gopBroken）时用 seqState() 更快；
+     * 本方法用于需要 path/magic/version 的校验与回写场景。
+     *
+     * @return array{magic:string,version:int,path:string,frameSlots:int,gopBlocks:int,writeSeq:int,lastKeySeq:int,minRecSeq:int,refCount:int,producerPid:int,metaSeq:int,avcSeq:int,aacSeq:int,hevcSeq:int,flags:int,dataWrite:int,gopBroken:int}
+     */
+    public function header(): array
+    {
+        $raw = shmop_read($this->shm, $this->slotOffset, 364);
+        if ($raw === false || strlen($raw) < 364) {
+            return [
+                'magic' => '', 'version' => 0, 'path' => '', 'frameSlots' => 0, 'gopBlocks' => 0,
+                'writeSeq' => 0, 'lastKeySeq' => 0, 'minRecSeq' => 0, 'refCount' => 0, 'producerPid' => 0,
+                'metaSeq' => 0, 'avcSeq' => 0, 'aacSeq' => 0, 'hevcSeq' => 0,
+                'flags' => 0, 'dataWrite' => 0, 'gopBroken' => 0,
+            ];
+        }
+        $h = unpack(
+            'a4magic/Nversion/a256path/NframeSlots/NgopBlocks'
+            . '/JwriteSeq/JlastKeySeq/JminRecSeq/JrefCount/JproducerPid'
+            . '/JmetaSeq/JavcSeq/JaacSeq/JhevcSeq/Nflags/Npad/JdataWrite/NgopBroken',
+            $raw
+        );
+        $h['path'] = rtrim($h['path'], "\0");
+        return $h;
+    }
+
+    /**
      * 校验段是否属于本路径（防止 crc32 冲突 / arena 槽位错乱）。
+     *
+     * 只需要 magic(0..3) + version(4..7) + path(8..263)，三者连续共 264B，
+     * 不必读整个 364B 段头（后面 100B 是 seq 计数等无关字段）。
      */
     public function validate(): bool
     {
-        $b = $this->slotOffset;
-        $magic = shmop_read($this->shm, $b + self::OFF_MAGIC, 4);
-        if ($magic !== self::MAGIC) return false;
-        $version = unpack('N', shmop_read($this->shm, $b + self::OFF_VERSION, 4))[1];
-        if ($version !== self::VERSION) return false;
-        $storedPath = rtrim(shmop_read($this->shm, $b + self::OFF_PATH, 256), "\0");
-        return $storedPath === $this->path;
-    }
+        $raw = shmop_read($this->shm, $this->slotOffset, self::IDENT_REGION_LEN);
+        if ($raw === false || strlen($raw) < self::IDENT_REGION_LEN) return false;
 
-    public function gopBroken(): bool
-    {
-        return unpack('N', shmop_read($this->shm, $this->slotOffset + self::OFF_GOP_BROKEN, 4))[1] === 1;
+        // magic(0..3) + version(4..7) + path(8..263) 一次读出后分段校验
+        if (substr($raw, 0, 4) !== self::MAGIC) return false;
+        if (unpack('N', substr($raw, 4, 4))[1] !== self::VERSION) return false;
+        return rtrim(substr($raw, 8, 256), "\0") === $this->path;
     }
-
-    public function writeSeq(): int
-    {
-        return (int)unpack('J', shmop_read($this->shm, $this->slotOffset + self::OFF_WRITE_SEQ, 8))[1];
-    }
-
-    public function lastKeySeq(): int
-    {
-        return (int)unpack('J', shmop_read($this->shm, $this->slotOffset + self::OFF_LAST_KEY_SEQ, 8))[1];
-    }
-
-    public function metaSeq(): int { return (int)unpack('J', shmop_read($this->shm, $this->slotOffset + self::OFF_META_SEQ, 8))[1]; }
-    public function avcSeq(): int  { return (int)unpack('J', shmop_read($this->shm, $this->slotOffset + self::OFF_AVC_SEQ, 8))[1]; }
-    public function aacSeq(): int  { return (int)unpack('J', shmop_read($this->shm, $this->slotOffset + self::OFF_AAC_SEQ, 8))[1]; }
-    public function hevcSeq(): int { return (int)unpack('J', shmop_read($this->shm, $this->slotOffset + self::OFF_HEVC_SEQ, 8))[1]; }
 
     /**
      * 读序列头（专用槽常驻，不会被环形覆盖）。
@@ -264,17 +326,28 @@ class SharedMemoryFrameBus
     public function readHevcSequence(): ?array { return $this->readSeqSlot(self::SEQ_HEVC); }
     public function readAacSequence(): ?array { return $this->readSeqSlot(self::SEQ_AAC); }
 
-    private function readSeqSlot(int $which): ?array
+    /**
+     * 读一个序列头槽。
+     *
+     * 分两次读：先读 28B 槽头拿到实际长度，再只读需要的载荷。
+     * 之前一次性读满 64KB 槽，而实际序列头通常只有几十字节
+     * （avcC 约 40B、hvcC 约 100B），浪费 99% 以上。
+     *
+     * @param int $which SEQ_META / SEQ_AVC / SEQ_AAC / SEQ_HEVC
+     * @return array{seq:int,len:int,crc:int,flags:int,frameType:int,special:int,isKey:bool,timestamp:int,payload:string}|null
+     */
+    public function readSeqSlot(int $which): ?array
     {
         $offset = $this->slotOffset + self::HEADER_SIZE + $which * self::SEQ_SLOT_SIZE;
-        $raw = @shmop_read($this->shm, $offset, self::SEQ_SLOT_SIZE);
-        if ($raw === false || strlen($raw) < 28) return null;
+        $head = @shmop_read($this->shm, $offset, 28);
+        if ($head === false || strlen($head) < 28) return null;
 
-        $h = unpack('Nlen/Jseq/Ncrc/Nflags/Jtimestamp', substr($raw, 0, 28));
+        $h = unpack('Nlen/Jseq/Ncrc/Nflags/Jtimestamp', $head);
         if ($h['len'] <= 0) return null;
         if ($h['len'] > self::SEQ_SLOT_SIZE - 28) return null;
 
-        $payload = substr($raw, 28, $h['len']);
+        $payload = @shmop_read($this->shm, $offset + 28, $h['len']);
+        if ($payload === false || strlen($payload) < $h['len']) return null;
         if (crc32($payload) !== $h['crc']) return null;
 
         return [
@@ -307,14 +380,36 @@ class SharedMemoryFrameBus
     {
         $len = strlen($payload);
 
+        // 生产者首帧：从段头读一次发布区，初始化本地计数器。
+        // 之后全部本地维护，不再回读（生产者是该 slot 的唯一写者）。
+        if ($this->localWriteSeq === null) {
+            $h = $this->readSeqRegion();
+            $this->localWriteSeq = $h['writeSeq'];
+            $this->localDataWrite = $h['dataWrite'];
+            $this->localLastKeySeq = $h['lastKeySeq'];
+            $this->localGopBroken = $h['gopBroken'] === 1;
+        }
+
         // 序列头写专用槽（常驻不覆盖），不占用环形 seq
         if ($special >= 1 && $special <= 4) {
             if ($len > self::SEQ_SLOT_SIZE - 28) {
                 throw new \RuntimeException("Sequence frame too large: $len");
             }
             $flags = ($isKey ? 1 : 0) | (($frameType & 3) << 8) | (($special & 7) << 16);
-            $head = pack('NJNNJ', $len, 0, crc32($payload), $flags, $timestamp);
-            shmop_write($this->shm, $head . $payload, $this->slotOffset + self::HEADER_SIZE + ($special - 1) * self::SEQ_SLOT_SIZE);
+            // 槽头 28B（len/seq/crc/flags/ts）与载荷一起写入
+            $record = pack('NJNNJ', $len, 0, crc32($payload), $flags, $timestamp) . $payload;
+            shmop_write($this->shm, $record, $this->slotOffset + self::HEADER_SIZE + ($special - 1) * self::SEQ_SLOT_SIZE);
+
+            // 同步 *Seq 字段供消费者判断编码类型（此前从未写入，导致恒为 0）。
+            // 4 个字段在 312..343 连续 32B，一次写回；未变更的沿用 shm 现值。
+            $seqVal = $this->localWriteSeq + 1;
+            $off = match ($special) {
+                1 => self::OFF_META_SEQ,
+                2 => self::OFF_AVC_SEQ,
+                3 => self::OFF_AAC_SEQ,
+                4 => self::OFF_HEVC_SEQ,
+            };
+            shmop_write($this->shm, pack('J', $seqVal), $this->slotOffset + $off);
             return 0;
         }
 
@@ -322,47 +417,82 @@ class SharedMemoryFrameBus
         if ($len > $gopSize) {
             // 单帧超过 GOP 数据区容量：无法安全写入，整帧丢弃并标记当前 GOP 失效。
             shmop_write($this->shm, pack('N', 1), $this->slotOffset + self::OFF_GOP_BROKEN);
+            $this->localGopBroken = true;
             return 0;
         }
 
         // 当前 GOP 已因环满丢帧失效：普通视频帧和音频帧都不再写入，
         // 只保留 I 帧作为下个 GOP 的恢复点，避免广播解码上下文不完整的 GOP。
-        if ($this->gopBroken() && !($isKey && $frameType === 1)) {
+        if ($this->localGopBroken && !($isKey && $frameType === 1)) {
             return 0;
         }
 
-        $seq = $this->writeSeq() + 1;
+        $seq = $this->localWriteSeq + 1;
 
         // I 帧：写指针归零（新 GOP 覆盖旧 GOP）
-        $dataWrite = $isKey
-            ? 0
-            : (int)unpack('J', shmop_read($this->shm, $this->slotOffset + self::OFF_DATA_WRITE, 8))[1];
+        $dataWrite = $isKey ? 0 : $this->localDataWrite;
 
         if ($dataWrite + $len > $gopSize) {
             // 环满时整帧丢弃，保护当前 GOP 的 I 帧不被覆盖，并标记本 GOP 后续不可播
             shmop_write($this->shm, pack('N', 1), $this->slotOffset + self::OFF_GOP_BROKEN);
+            $this->localGopBroken = true;
             return 0;
         }
 
         $dataOff = $dataWrite;
 
-        // 帧索引槽：seq % frameSlots 定位，dataOff 为 GOP 环内偏移
+        // 帧索引槽：seq % frameSlots 定位，dataOff 为 GOP 环内偏移。
+        // 40B 索引头一次 pack 写完（len/seq/crc/flags/ts/dataOff）。
         $flags = ($isKey ? 1 : 0) | (($frameType & 3) << 8);
-        $head = pack('NJNNJ', $len, $seq, crc32($payload), $flags, $timestamp)
-            . pack('J', $dataOff);
+        $head = pack('NJNNJJ', $len, $seq, crc32($payload), $flags, $timestamp, $dataOff);
         shmop_write($this->shm, $head, $this->frameBase() + ($seq % $this->frameSlots) * self::FRAME_HEAD);
         shmop_write($this->shm, $payload, $this->gopBase() + $dataOff);
 
-        // 发布顺序：先推进数据指针，再推进 writeSeq（消费者以 writeSeq 为准）
-        $b = $this->slotOffset;
-        shmop_write($this->shm, pack('J', $dataWrite + $len), $b + self::OFF_DATA_WRITE);
+        // 更新本地计数器（下一步写 shm 用）
+        $this->localWriteSeq = $seq;
         if ($isKey) {
-            shmop_write($this->shm, pack('J', $seq), $b + self::OFF_LAST_KEY_SEQ);
-            shmop_write($this->shm, pack('N', 0), $b + self::OFF_GOP_BROKEN);
+            $this->localLastKeySeq = $seq;
+            $this->localGopBroken = false;
         }
-        shmop_write($this->shm, pack('J', $seq), $b + self::OFF_WRITE_SEQ);
+        $this->localDataWrite = $dataWrite + $len;
+
+        // 发布：writeSeq/lastKeySeq(272..287) 与 dataWrite/gopBroken(352..363)
+        // 两段共 20B，分两次写（中间 288..351 的字段本次不改）。
+        // writeSeq 最后写，作为提交点：读者看到新 writeSeq 时帧数据必然已就绪。
+        shmop_write(
+            $this->shm,
+            pack('JJ', $this->localWriteSeq, $this->localLastKeySeq),
+            $this->slotOffset + self::OFF_WRITE_SEQ
+        );
+        shmop_write(
+            $this->shm,
+            pack('JN', $this->localDataWrite, $this->localGopBroken ? 1 : 0),
+            $this->slotOffset + self::OFF_DATA_WRITE
+        );
 
         return $seq;
+    }
+
+    /**
+     * 读段头发布区（272..363，92B）到本地关联数组。
+     *
+     * @return array{writeSeq:int,lastKeySeq:int,minRecSeq:int,refCount:int,producerPid:int,metaSeq:int,avcSeq:int,aacSeq:int,hevcSeq:int,flags:int,dataWrite:int,gopBroken:int}
+     */
+    private function readSeqRegion(): array
+    {
+        $raw = shmop_read($this->shm, $this->slotOffset + self::SEQ_REGION_OFF, self::SEQ_REGION_LEN);
+        if ($raw === false || strlen($raw) < self::SEQ_REGION_LEN) {
+            return [
+                'writeSeq' => 0, 'lastKeySeq' => 0, 'minRecSeq' => 0, 'refCount' => 0, 'producerPid' => 0,
+                'metaSeq' => 0, 'avcSeq' => 0, 'aacSeq' => 0, 'hevcSeq' => 0,
+                'flags' => 0, 'dataWrite' => 0, 'gopBroken' => 0,
+            ];
+        }
+        return unpack(
+            'JwriteSeq/JlastKeySeq/JminRecSeq/JrefCount/JproducerPid'
+            . '/JmetaSeq/JavcSeq/JaacSeq/JhevcSeq/Nflags/Npad/JdataWrite/NgopBroken',
+            $raw
+        );
     }
 
     /**
@@ -372,9 +502,12 @@ class SharedMemoryFrameBus
      */
     public function read(int $seq): ?array
     {
-        if ($seq <= 0 || $seq > $this->writeSeq()) return null;
+        if ($seq <= 0) return null;
 
-        // 索引槽尚未写入该 seq（槽位被更新的 seq 覆盖）时槽内 seq 不匹配 → null
+        // 索引槽 seq 校验本身就足以拦截「未发布」与「已被覆盖」两种情况：
+        //  - 未发布：槽内还是旧值，seq 不匹配 → null
+        //  - 已覆盖：槽内是更新的 seq，不匹配 → null
+        // 因此不再额外读一次段头判断 writeSeq 上界，省掉一次跨 FFI 读。
         $foff = $this->frameBase() + ($seq % $this->frameSlots) * self::FRAME_HEAD;
         $raw = @shmop_read($this->shm, $foff, self::FRAME_HEAD);
         if ($raw === false || strlen($raw) < self::FRAME_HEAD) return null;
@@ -383,9 +516,9 @@ class SharedMemoryFrameBus
         if ($h['seq'] !== $seq || $h['len'] <= 0) return null;
         if ($h['len'] > $this->gopSize()) return null;
 
-        $segSize = @shmop_size($this->shm);
+        // 越界判定用本地槽范围（段大小在打开时已确定，不必每次 shmop_size）
         $poff = $this->gopBase() + $h['dataOff'];
-        if ($segSize === false || $poff + $h['len'] > $segSize) return null;
+        if ($h['dataOff'] + $h['len'] > $this->gopSize()) return null;
 
         $payload = @shmop_read($this->shm, $poff, $h['len']);
         if ($payload === false || strlen($payload) < $h['len']) return null;

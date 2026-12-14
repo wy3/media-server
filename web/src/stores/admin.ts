@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { shallowRef, ref } from 'vue'
-import type { MonitorSnapshot, ServerStats, Settings, StreamInfo, PlayCount } from '@/types'
+import type { MonitorSnapshot, ServerStats, Settings, StreamInfo, PlayCount, CoverInfo } from '@/types'
 
 export const useAdminStore = defineStore('admin', () => {
   const token = ref(localStorage.getItem('admin_token') || '')
@@ -9,6 +9,7 @@ export const useAdminStore = defineStore('admin', () => {
   const stats = shallowRef<ServerStats | null>(null)
   const streams = shallowRef<StreamInfo[]>([])
   const playCounts = shallowRef<PlayCount[]>([])
+  const covers = shallowRef<Record<string, CoverInfo>>({})
 
   function setToken(value: string): void {
     token.value = value
@@ -29,5 +30,5 @@ export const useAdminStore = defineStore('admin', () => {
     return map
   }
 
-  return { token, connected, settings, stats, streams, playCounts, setToken, applySnapshot, playCountMap }
+  return { token, connected, settings, stats, streams, playCounts, covers, setToken, applySnapshot, playCountMap }
 })
