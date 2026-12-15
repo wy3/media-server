@@ -44,11 +44,13 @@ final class HlsSource extends EventEmitter
     private array $currentSegments = [];
     /** @var list<string> 待解复用的分片 uri（按播放顺序） */
     private array $pendingDemux = [];
-    /** @var array<string, array{client:?AsyncHttpClient,data:string,demuxer:?MpegTsDemuxer,sequence:int,done:bool,failed:bool,attempts:int}> uri => 下载状态 */
+    /** @var array<string, array{client:?AsyncHttpClient,data:string,demuxer:?MpegTsDemuxer,frames:list<array{frame:\MediaServer\MediaReader\MediaFrame,pts:int}>,sequence:int,done:bool,failed:bool,attempts:int}> uri => 下载状态 */
     private array $downloads = [];
 
     /** 并行预取分片数：并发下载到内存，按 m3u8 序号顺序解复用 */
     private const MAX_CONCURRENT = 4;
+    /** 单分片内出现 PTS 回跳（B 帧重排）的阈值：超过该毫秒差视为非单调 */
+    private const PTS_REORDER_THRESHOLD_MS = 100;
     /** 单个分片最大重试次数 */
     private const MAX_SEGMENT_RETRY = 5;
 
@@ -92,7 +94,7 @@ final class HlsSource extends EventEmitter
         });
         $this->publisher->register();
         $this->demuxer = new MpegTsDemuxer($this->publisher);
-        $this->demuxer->setFrameHandler($this->newFrameHandler());
+        // 主 demuxer 仅作为占位；实际解复用由每个分片自己的 demuxer 完成。
         $this->demuxer->setSequenceHandler($this->newSequenceHandler());
         RelayPacer::instance()->register($this->sourceId, $this->publisher);
         $this->nextRefreshAt = microtime(true) + 1.0;
@@ -115,11 +117,16 @@ final class HlsSource extends EventEmitter
         };
     }
 
-    private function newFrameHandler(): callable
+    /**
+     * 分片帧回调：帧先攒在该分片自己的缓冲，flush 时按 playlist 顺序送入 pacer。
+     */
+    private function newFrameHandler(string $uri): callable
     {
-        $id = $this->sourceId;
-        return function (\MediaServer\MediaReader\MediaFrame $frame, int $pts) use ($id): void {
-            RelayPacer::instance()->enqueue($id, $frame, $pts);
+        return function (\MediaServer\MediaReader\MediaFrame $frame, int $pts) use ($uri): void {
+            if (!isset($this->downloads[$uri])) {
+                return;
+            }
+            $this->downloads[$uri]['frames'][] = ['frame' => $frame, 'pts' => $pts];
             if (!$this->reportedRunning) {
                 $this->reportedRunning = true;
                 $this->publisher->status('RUNNING', 'frames flowing');
@@ -239,7 +246,7 @@ final class HlsSource extends EventEmitter
             $segSeq = (int)($item['sequence'] ?? 0);
             $this->seenSegments[$uri] = true;
             $this->pendingDemux[] = $uri;
-            $this->downloads[$uri] = ['client' => null, 'data' => '', 'demuxer' => null, 'sequence' => $segSeq, 'done' => false, 'failed' => false, 'attempts' => 0];
+            $this->downloads[$uri] = ['client' => null, 'data' => '', 'demuxer' => null, 'frames' => [], 'sequence' => $segSeq, 'done' => false, 'failed' => false, 'attempts' => 0];
         }
         // pendingDemux 按 sequence 升序，确保后续严格按播放/编码顺序解复用。
         usort($this->pendingDemux, function (string $a, string $b): int {
@@ -305,9 +312,9 @@ final class HlsSource extends EventEmitter
         $client = new AsyncHttpClient($uri, $this->headers, 5.0, 60.0, 1048576, false, $this->proxy);
         $state['client'] = $client;
         $state['data'] = '';
-        // 每个分片独立 demuxer：并发边下边解，帧由 RelayPacer 按 PTS 匀速发。
+        // 每个分片独立 demuxer 并发解复用；帧先攒在该分片缓冲，按 playlist 顺序送入 pacer。
         $demuxer = new MpegTsDemuxer($this->publisher);
-        $demuxer->setFrameHandler($this->newFrameHandler());
+        $demuxer->setFrameHandler($this->newFrameHandler($uri));
         $demuxer->setSequenceHandler($this->newSequenceHandler());
         $state['demuxer'] = $demuxer;
         $this->downloads[$uri] = $state;
@@ -326,6 +333,11 @@ final class HlsSource extends EventEmitter
         $client->onEnd(function () use ($uri): void {
             if (!isset($this->downloads[$uri])) {
                 return;
+            }
+            // flush 该分片残留 PES，避免分片边界丢最后一帧。
+            $demuxer = $this->downloads[$uri]['demuxer'];
+            if ($demuxer !== null) {
+                $demuxer->finish();
             }
             $this->downloads[$uri]['client'] = null;
             $this->downloads[$uri]['done'] = true;
@@ -367,11 +379,34 @@ final class HlsSource extends EventEmitter
                 continue;
             }
             if (!$state['done']) {
-                break; // 严格按 sequence 顺序：前面的分片没下载完，后面的不提前解复用
+                break; // 严格按 playlist/sequence 顺序：前面的分片没消费完，后面的不提前送帧
             }
             array_shift($this->pendingDemux);
+            // publisher 注册完成前暂存的字节，此刻补喂给该分片自己的 demuxer；
+            // demuxer 解出的帧同样通过 frameHandler 进入该分片 frames，下面统一送入 pacer。
             if ($state['data'] !== '' && $state['demuxer'] !== null && $this->publisher->isRegistered()) {
                 $state['demuxer']->feed($state['data']);
+            }
+            // 判断该分片是否含 B 帧（PTS 相对解码顺序回跳）：
+            // - 有 B 帧：pacer 按 PTS 排序会破坏解码依赖，直接按攒帧顺序（解码顺序）喂；
+            // - 无 B 帧：PTS 单调，交给 pacer 按 PTS 匀速发，避免整片突发冲垮缓冲。
+            $hasReorder = false;
+            $lastVideoPts = null;
+            foreach ($state['frames'] as $item) {
+                if ($item['frame'] instanceof \MediaServer\MediaReader\VideoFrame) {
+                    if ($lastVideoPts !== null && $item['pts'] < $lastVideoPts - self::PTS_REORDER_THRESHOLD_MS) {
+                        $hasReorder = true;
+                        break;
+                    }
+                    $lastVideoPts = $item['pts'];
+                }
+            }
+            foreach ($state['frames'] as $item) {
+                if ($hasReorder) {
+                    $this->publisher->feedFrame($item['frame']);
+                } else {
+                    RelayPacer::instance()->enqueue($this->sourceId, $item['frame'], $item['pts']);
+                }
             }
             unset($this->downloads[$uri]);
         }

@@ -97,6 +97,21 @@ final class MpegTsDemuxer
         }
     }
 
+    /**
+     * 分片结束时 flush 残留 PES：TS 的 PES 只在遇到下一个 payloadStart 时 emit，
+     * 分片最后一帧没有下一个 payloadStart，不 flush 会每片丢最后一帧。
+     */
+    public function finish(): void
+    {
+        foreach ($this->pes as $pid => $pes) {
+            if ($pes !== '') {
+                $this->handlePes($pid, $pes);
+            }
+        }
+        $this->pes = [];
+        $this->buffer = '';
+    }
+
     private function handleTsPacket(string $packet): void
     {
         $pid = ((ord($packet[1]) & 0x1f) << 8) | ord($packet[2]);
