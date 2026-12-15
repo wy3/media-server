@@ -41,7 +41,11 @@ final class RemoteSourceRegistry extends EventEmitter
             return;
         }
         if (isset($this->tasks[$id])) {
-            $this->revoke($id, $this->tasks[$id]['epoch'], 'REASSIGN');
+            $old = $this->tasks[$id];
+            $this->revoke($id, $old['epoch'], 'REASSIGN');
+            if ($old['timer'] > 0) {
+                Timer::del($old['timer']);
+            }
         }
         $instance = $this->createInstance($type, $task);
         if ($instance === null) {
@@ -81,12 +85,15 @@ final class RemoteSourceRegistry extends EventEmitter
             if (method_exists($instance, 'tick')) {
                 $instance->tick();
             }
+            $info = $publisher->statusInfo();
+            $status = $publisher->hasStarted() ? 'RUNNING' : 'CONNECTING';
             $this->emit('status', [[
                 'id' => $id,
                 'epoch' => $task['epoch'],
-                'status' => 'RUNNING',
-                'reason' => '',
-            ] + $publisher->statusInfo()]);
+                'status' => $status,
+                'reason' => $status === 'RUNNING' ? '' : 'waiting for media',
+                'retryCount' => $task['retry'],
+            ] + $info]);
         }
     }
 

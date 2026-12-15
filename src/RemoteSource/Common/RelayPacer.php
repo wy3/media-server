@@ -21,8 +21,7 @@ final class RelayPacer
 {
     private const TICK = 0.02;           // 20ms 调度粒度
     private const MAX_PER_TICK = 240;    // 单轮最多喂帧数，防止卡住事件循环
-    private const CATCHUP_MS = 3000;     // 落后超过 3s 才追赶，避免累积延迟
-    private const PRIMING_FRAMES = 90;   // 首批快速喂入帧数（约 3 秒@30fps），缩短首屏等待
+    private const CATCHUP_MS = 3000;     // 落后超过 3s 就重新锚定，不补发爆发
 
     private static ?RelayPacer $instance = null;
 
@@ -34,8 +33,7 @@ final class RelayPacer
      *     head:int,
      *     basePts:int|null,
      *     baseWall:float,
-     *     lastPts:int,
-     *     primed:int
+     *     lastPts:int
      * }>
      */
     private array $sources = [];
@@ -57,7 +55,6 @@ final class RelayPacer
             'basePts' => null,
             'baseWall' => microtime(true),
             'lastPts' => 0,
-            'primed' => 0,
         ];
         $this->ensureTimer();
     }
@@ -72,14 +69,52 @@ final class RelayPacer
     }
 
     /**
-     * 入队一帧，按 pts 等待喂入。
+     * 入队一帧，按 pts 有序插入。
+     *
+     * HLS 由单一 demuxer 按 m3u8 sequence 顺序解复用；同一分片内帧按解码顺序产生，
+     * 但视频 PTS 因 B 帧重排而非单调，因此用有序插入让 pacer 按显示时间匀速喂帧。
      */
     public function enqueue(string $id, MediaFrame $frame, int $pts): void
     {
         if (!isset($this->sources[$id])) {
             return;
         }
-        $this->sources[$id]['queue'][] = ['frame' => $frame, 'pts' => $pts];
+        $s = &$this->sources[$id];
+        $queue = &$s['queue'];
+        $count = count($queue);
+        if ($count === 0 || $pts >= $queue[$count - 1]['pts']) {
+            $queue[] = ['frame' => $frame, 'pts' => $pts];
+            return;
+        }
+        $lo = $s['head'];
+        $hi = $count - 1;
+        while ($lo < $hi) {
+            $mid = intdiv($lo + $hi, 2);
+            if ($queue[$mid]['pts'] <= $pts) {
+                $lo = $mid + 1;
+            } else {
+                $hi = $mid;
+            }
+        }
+        array_splice($queue, $lo, 0, [['frame' => $frame, 'pts' => $pts]]);
+    }
+
+    /**
+     * 当前队列里尚未播放的帧覆盖的时长（毫秒）。
+     * HlsSource 据此决定是否需要继续预取分片。
+     */
+    public function bufferedMs(string $id): int
+    {
+        if (!isset($this->sources[$id])) {
+            return 0;
+        }
+        $s = &$this->sources[$id];
+        if ($s['basePts'] === null || count($s['queue']) <= $s['head']) {
+            return 0;
+        }
+        $lastPts = $s['queue'][count($s['queue']) - 1]['pts'];
+        $playedPts = $s['basePts'] + (int)((microtime(true) - $s['baseWall']) * 1000);
+        return max(0, $lastPts - $playedPts);
     }
 
     /**
@@ -117,7 +152,7 @@ final class RelayPacer
     }
 
     /**
-     * @param array{publisher:RemoteRelayPublisher,queue:list<array{frame:MediaFrame,pts:int}>,head:int,basePts:int|null,baseWall:float,lastPts:int,primed:int} $src
+     * @param array{publisher:RemoteRelayPublisher,queue:list<array{frame:MediaFrame,pts:int}>,head:int,basePts:int|null,baseWall:float,lastPts:int} $src
      */
     private function pump(string $id, array &$src, float $now): void
     {
@@ -125,59 +160,65 @@ final class RelayPacer
         $head = &$src['head'];
         $pending = count($queue) - $head;
         if ($pending <= 0) {
-            // 队列消费完，重置索引释放数组
+            // 队列消费完：清空并重置 PTS 基准。
+            // HLS 分片流式到达，队列会周期性耗尽；不重置基准的话，
+            // 下一片 PTS 已前进数秒，pacer 会空等墙钟追上再瞬间爆发。
             if ($head > 0) {
                 $queue = [];
                 $head = 0;
             }
+            $src['basePts'] = null;
             return;
         }
 
         $first = $queue[$head];
         if ($src['basePts'] === null) {
+            // 首次/断档后重新锚定：以队首 PTS 为起点，按真实时间匀速发送
             $src['basePts'] = $first['pts'];
             $src['baseWall'] = $now;
             $src['lastPts'] = $first['pts'];
         }
 
-        // PTS 回跳（VOD loop / discontinuity）：重置基准，避免等待一个过期的时间线
+        // PTS 回跳（VOD loop / discontinuity）：重置基准，避免等待过期时间线
         if ($first['pts'] + self::CATCHUP_MS * 1000 < $src['lastPts']) {
             $src['basePts'] = $first['pts'];
             $src['baseWall'] = $now;
+            $src['lastPts'] = $first['pts'];
+        }
+
+        // PTS 前进跳跃（断档/跳分片后队首 PTS 远超上一已播帧）：重新锚定，
+        // 避免 targetWall 落在未来数秒导致空等后瞬间爆发。
+        // 注意必须对比 lastPts（上一已播帧），不能对比 basePts：正常播放时
+        // basePts 固定在锚点，队首会随时间自然超前 basePts 超过阈值，若对比 basePts
+        // 会每 tick 误重锚定，退化成每 tick 只喂 1 帧。
+        if ($first['pts'] > $src['lastPts'] + self::CATCHUP_MS * 1000) {
+            $src['basePts'] = $first['pts'];
+            $src['baseWall'] = $now;
+            $src['lastPts'] = $first['pts'];
         }
 
         $fed = 0;
         while ($head < count($queue) && $fed < self::MAX_PER_TICK) {
             $item = $queue[$head];
 
-            // 首批帧快速喂入，尽快建立 shm 缓冲，缩短首屏等待
-            if ($src['primed'] < self::PRIMING_FRAMES) {
-                $head++;
-                $src['publisher']->feedFrame($item['frame']);
-                $src['primed']++;
-                $src['basePts'] = $item['pts'];
-                $src['lastPts'] = max($src['lastPts'], $item['pts']);
-                $src['baseWall'] = $now;
-                $fed++;
-                continue;
-            }
-
             $targetWall = $src['baseWall'] + ($item['pts'] - $src['basePts']) / 1000.0;
 
-            // 还没到播放时间：等下一个 tick（下载缓冲不受影响）
+            // 还没到播放时间：等下一个 tick
             if ($targetWall > $now) {
                 break;
+            }
+
+            // 落后超过阈值：重新锚定到当前帧，不补发爆发（避免一次撑爆 GOP 环）
+            if ($targetWall < $now - self::CATCHUP_MS / 1000.0) {
+                $src['basePts'] = $item['pts'];
+                $src['baseWall'] = $now;
+                $targetWall = $now;
             }
 
             $head++;
             $src['publisher']->feedFrame($item['frame']);
             $src['lastPts'] = max($src['lastPts'], $item['pts']);
             $fed++;
-
-            // 追赶：持续落后时把基准前移，避免延迟无限累积
-            if ($targetWall < $now - self::CATCHUP_MS / 1000.0) {
-                $src['baseWall'] += self::CATCHUP_MS / 1000.0;
-            }
         }
 
         // head 推进后定期压缩数组，避免无限增长

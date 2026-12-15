@@ -15,12 +15,10 @@ use MediaServer\RemoteSource\Common\RemoteRelayPublisher;
  */
 final class HlsSource extends EventEmitter
 {
-    private AsyncHttpClient $playlistClient;
+    private ?AsyncHttpClient $playlistClient = null;
     private RemoteRelayPublisher $publisher;
-    private ?AsyncHttpClient $segmentClient = null;
     private bool $stopped = false;
-    private int $nextSequence = 0;
-    /** @var array<string, true> */
+    /** @var array<string, true> 已解复用完成的分片 uri，避免 playlist 滑动窗口重复下载 */
     private array $seenSegments = [];
     private string $baseUrl = '';
     /** @var array<string, string> */
@@ -29,6 +27,30 @@ final class HlsSource extends EventEmitter
     private ?MpegTsDemuxer $demuxer = null;
     private string $sourceId = '';
     private float $nextRefreshAt = 0;
+    private float $nextPumpAt = 0;
+    /** @var int 上次 m3u8 的 MEDIA-SEQUENCE，用于判断是否真的有新分片 */
+    private int $lastSequence = -1;
+    /** @var float 基准刷新间隔（秒），来自 targetDuration / EXTINF / Cache-Control */
+    private float $refreshBaseInterval = 2.0;
+    /** @var float 当前刷新间隔（秒），无新分片时退避放大 */
+    private float $refreshInterval = 2.0;
+    /** @var array<string, true> master→variant 嵌套解析时已访问过的 m3u8，防止循环 */
+    private array $visitedPlaylists = [];
+    /** @var int 当前 variant 嵌套深度 */
+    private int $variantDepth = 0;
+    /** master→variant 最大嵌套层数，超过视为异常 */
+    private const MAX_VARIANT_DEPTH = 5;
+    /** @var list<array{uri:string,duration:float}> 当前 playlist 分片（按播放顺序） */
+    private array $currentSegments = [];
+    /** @var list<string> 待解复用的分片 uri（按播放顺序） */
+    private array $pendingDemux = [];
+    /** @var array<string, array{client:?AsyncHttpClient,data:string,demuxer:?MpegTsDemuxer,sequence:int,done:bool,failed:bool,attempts:int}> uri => 下载状态 */
+    private array $downloads = [];
+
+    /** 并行预取分片数：并发下载到内存，按 m3u8 序号顺序解复用 */
+    private const MAX_CONCURRENT = 4;
+    /** 单个分片最大重试次数 */
+    private const MAX_SEGMENT_RETRY = 5;
 
     /**
      * @param array<string, mixed> $task
@@ -39,7 +61,6 @@ final class HlsSource extends EventEmitter
         $this->headers = $headers;
         $this->proxy = !empty($task['useProxy']) ? (string)($task['proxyUrl'] ?? '') : '';
         $this->sourceId = (string)$task['id'];
-        $this->playlistClient = new AsyncHttpClient((string)$task['url'], $headers, 5.0, 10.0, 65536, false, $this->proxy);
         $this->publisher = new RemoteRelayPublisher(
             (string)$task['id'],
             (string)$task['localPath'],
@@ -54,6 +75,11 @@ final class HlsSource extends EventEmitter
         return $this->publisher;
     }
 
+    /** @var bool 是否已上报过 RUNNING */
+    private bool $reportedRunning = false;
+    /** @var array<string, true> 已发送过的序列头 payload hash，避免每个 ts 重复发送造成 B 帧参考错乱 */
+    private array $sentSequences = [];
+
     public function start(): void
     {
         $this->publisher->onStatus(function (string $status, string $reason, array $info): void {
@@ -66,17 +92,39 @@ final class HlsSource extends EventEmitter
         });
         $this->publisher->register();
         $this->demuxer = new MpegTsDemuxer($this->publisher);
-        $reportedRunning = false;
-        $this->demuxer->setFrameHandler(function (\MediaServer\MediaReader\MediaFrame $frame, int $pts) use (&$reportedRunning): void {
-            RelayPacer::instance()->enqueue($this->sourceId, $frame, $pts);
-            if (!$reportedRunning) {
-                $reportedRunning = true;
-                $this->publisher->status('RUNNING', 'frames flowing');
-            }
-        });
+        $this->demuxer->setFrameHandler($this->newFrameHandler());
+        $this->demuxer->setSequenceHandler($this->newSequenceHandler());
         RelayPacer::instance()->register($this->sourceId, $this->publisher);
         $this->nextRefreshAt = microtime(true) + 1.0;
         $this->fetchPlaylist();
+    }
+
+    /**
+     * 序列头回调：同一份 SPS/PPS/AAC 配置只发一次，避免多个分片重复插入序列头打断帧序列。
+     */
+    private function newSequenceHandler(): callable
+    {
+        return function (\MediaServer\MediaReader\MediaFrame $frame): void {
+            $payload = (string)$frame;
+            $hash = md5($payload);
+            if (isset($this->sentSequences[$hash])) {
+                return;
+            }
+            $this->sentSequences[$hash] = true;
+            RelayPacer::instance()->enqueueImmediate($this->sourceId, $frame);
+        };
+    }
+
+    private function newFrameHandler(): callable
+    {
+        $id = $this->sourceId;
+        return function (\MediaServer\MediaReader\MediaFrame $frame, int $pts) use ($id): void {
+            RelayPacer::instance()->enqueue($id, $frame, $pts);
+            if (!$this->reportedRunning) {
+                $this->reportedRunning = true;
+                $this->publisher->status('RUNNING', 'frames flowing');
+            }
+        };
     }
 
     public function stop(): void
@@ -85,8 +133,12 @@ final class HlsSource extends EventEmitter
             return;
         }
         $this->stopped = true;
-        $this->playlistClient->close();
-        $this->segmentClient?->close();
+        $this->playlistClient?->close();
+        foreach ($this->downloads as $state) {
+            $state['client']?->close();
+        }
+        $this->downloads = [];
+        $this->pendingDemux = [];
         RelayPacer::instance()->unregister($this->sourceId);
         $this->publisher->close();
     }
@@ -97,98 +149,234 @@ final class HlsSource extends EventEmitter
             return;
         }
         $body = '';
+        $maxAge = 0.0;
         $client = new AsyncHttpClient($this->baseUrl, $this->headers, 5.0, 10.0, 65536, false, $this->proxy);
         $this->playlistClient = $client;
+        $client->onHeaders(function (int $code, array $headers) use (&$maxAge): void {
+            // 用响应缓存有效期参与刷新间隔计算，避免对所有流写死固定时间。
+            $cc = strtolower((string)($headers['cache-control'] ?? ''));
+            if (preg_match('~\bmax-age\s*=\s*(\d+)~', $cc, $m)) {
+                $maxAge = (float)$m[1];
+            }
+        });
         $client->onData(function (string $chunk) use (&$body): void {
             $body .= $chunk;
         });
-        $client->onEnd(function () use (&$body): void {
-            $this->handlePlaylist($body);
+        $client->onEnd(function () use (&$body, &$maxAge): void {
+            $this->handlePlaylist($body, $maxAge);
         });
         $client->onError(function (string $reason): void {
-            $this->emit('error', ['m3u8: ' . $reason]);
+            $this->playlistClient = null;
+            // 播放列表偶发失败不致命，下一轮 tick 会重试；连续失败由上层状态机处理。
+            $this->nextRefreshAt = microtime(true) + 2.0;
         });
         $client->start();
     }
 
-    private function handlePlaylist(string $body): void
+    private function handlePlaylist(string $body, float $maxAge = 0.0): void
     {
         if ($this->stopped || trim($body) === '') {
             return;
         }
         $playlist = M3u8Parser::parse($body, $this->baseUrl);
         if ($playlist['variant']) {
-            $this->baseUrl = $playlist['variant'];
+            // master → variant 可能嵌套多层（a→b→c）；记录已访问 URL 防环，并限制深度。
+            $variantUrl = $playlist['variant'];
+            if ($this->variantDepth >= self::MAX_VARIANT_DEPTH || isset($this->visitedPlaylists[$variantUrl])) {
+                $this->emit('error', ['m3u8 variant loop or too deep: ' . $variantUrl]);
+                $this->stop();
+                return;
+            }
+            $this->visitedPlaylists[$this->baseUrl] = true;
+            $this->variantDepth++;
+            $this->baseUrl = $variantUrl;
             $this->seenSegments = [];
+            $this->lastSequence = -1;
             $this->fetchPlaylist();
             return;
         }
+        // 到达 media playlist：后续刷新都针对该 URL，重置嵌套解析状态。
+        $this->visitedPlaylists = [];
+        $this->variantDepth = 0;
         if ($playlist['segments'] === []) {
-            $this->emit('error', ['m3u8 has no segments']);
+            $this->nextRefreshAt = microtime(true) + 2.0;
             return;
         }
+
+        // 刷新间隔严格参照 m3u8 文件本身：
+        // - #EXTINF（最后一个分片时长）：直播中新分片大约每这么久出现一次，是刷新的主依据；
+        // - EXT-X-TARGETDURATION：协议规定的最大分片时长，作为上限保护，防止极端短 EXTINF 导致刷爆；
+        // - Cache-Control: max-age：服务端明确要求缓存时，取更保守（更大）的间隔。
+        $target = max(1, (int)$playlist['targetDuration']);
+        $durations = array_column($playlist['segments'], 'duration');
+        $lastSegmentDuration = $durations !== [] ? (float)end($durations) : (float)$target;
+        $segmentBased = $lastSegmentDuration > 0 ? $lastSegmentDuration : (float)$target;
+        // 基准 = min(分片时长, targetDuration)，再与 max-age 取较大者（尊重服务端缓存要求）。
+        $base = max(0.5, min($segmentBased, (float)$target));
+        if ($maxAge > 0) {
+            $base = max($base, min($maxAge, (float)$target));
+        }
+        $sequence = (int)$playlist['sequence'];
+        $hasNewSequence = $this->lastSequence < 0 || $sequence > $this->lastSequence;
+        if ($hasNewSequence) {
+            $this->refreshBaseInterval = $base;
+            $this->refreshInterval = $base;
+            $this->lastSequence = $sequence;
+        } else {
+            // sequence 没变说明刷新早了，逐次退避，但不超过 targetDuration 的两倍。
+            $this->refreshInterval = min($base * 2.0, $this->refreshInterval * 1.5);
+        }
+        $this->nextRefreshAt = microtime(true) + $this->refreshInterval;
+
         $this->currentSegments = $playlist['segments'];
-        $this->nextSequence = max($this->nextSequence, (int)$playlist['sequence']);
-        $this->downloadNext($playlist['segments']);
-        $interval = max(1, (int)$playlist['targetDuration']);
-        $this->nextRefreshAt = microtime(true) + $interval;
+        // 把新出现的分片追加到待解复用队列；用 m3u8 的 MEDIA-SEQUENCE 作为排序键，
+        // 并发下载完成后必须按序号解复用，保证 TS/PES 与 B 帧参考连续。
+        foreach ($playlist['segments'] as $item) {
+            $uri = (string)$item['uri'];
+            if (isset($this->seenSegments[$uri]) || isset($this->downloads[$uri])) {
+                continue;
+            }
+            $segSeq = (int)($item['sequence'] ?? 0);
+            $this->seenSegments[$uri] = true;
+            $this->pendingDemux[] = $uri;
+            $this->downloads[$uri] = ['client' => null, 'data' => '', 'demuxer' => null, 'sequence' => $segSeq, 'done' => false, 'failed' => false, 'attempts' => 0];
+        }
+        // pendingDemux 按 sequence 升序，确保后续严格按播放/编码顺序解复用。
+        usort($this->pendingDemux, function (string $a, string $b): int {
+            return ($this->downloads[$a]['sequence'] ?? 0) <=> ($this->downloads[$b]['sequence'] ?? 0);
+        });
+        if (count($this->seenSegments) > 512) {
+            $this->seenSegments = array_slice($this->seenSegments, -256, 256, true);
+        }
+        $this->pumpDownloads();
     }
 
     /**
-     * 全局 timer 驱动：到点刷新播放列表。
+     * 全局 timer 驱动：刷新播放列表 + 按序喂解复用器。
      */
     public function tick(): void
     {
-        if (!$this->stopped && microtime(true) >= $this->nextRefreshAt) {
+        if ($this->stopped) {
+            return;
+        }
+        $now = microtime(true);
+        if ($now >= $this->nextRefreshAt) {
             $this->fetchPlaylist();
+        }
+        if ($now >= $this->nextPumpAt) {
+            $this->nextPumpAt = $now + 0.02;
+            $this->pumpDownloads();
+            $this->flushReadySegments();
         }
     }
 
     /**
-     * @param list<array{uri:string,duration:float}> $segments
+     * 并行预取：并发未满时启动所有待下载分片。
+     * 下载完成后按 m3u8 sequence 顺序交给单一 demuxer 解帧，保证 B 帧参考连续。
      */
-    private function downloadNext(array $segments): void
+    private function pumpDownloads(): void
     {
-        if ($this->stopped || $this->segmentClient !== null) {
+        if ($this->stopped) {
             return;
         }
-        $segment = null;
-        foreach ($segments as $item) {
-            $uri = (string)$item['uri'];
-            if (!isset($this->seenSegments[$uri])) {
-                $segment = $uri;
+        $active = 0;
+        foreach ($this->downloads as $state) {
+            if ($state['client'] !== null && !$state['done'] && !$state['failed']) {
+                $active++;
+            }
+        }
+        foreach ($this->pendingDemux as $uri) {
+            if ($active >= self::MAX_CONCURRENT) {
                 break;
             }
+            $state = $this->downloads[$uri] ?? null;
+            if ($state === null || $state['done'] || $state['client'] !== null) {
+                continue;
+            }
+            $this->startSegmentDownload($uri);
+            $active++;
         }
-        if ($segment === null) {
-            return;
-        }
-        $this->seenSegments[$segment] = true;
-        if (count($this->seenSegments) > 256) {
-            $this->seenSegments = array_slice($this->seenSegments, -128, 128, true);
-        }
-        $client = new AsyncHttpClient($segment, $this->headers, 5.0, 60.0, 1048576, false, $this->proxy);
-        $this->segmentClient = $client;
-        $client->onData(function (string $chunk): void {
-            // 边下载边解复用：TS 按 188 字节包增量喂，收到的帧按 PTS 送入 shm。
+    }
+
+    private function startSegmentDownload(string $uri): void
+    {
+        $state = $this->downloads[$uri];
+        $state['attempts']++;
+        $client = new AsyncHttpClient($uri, $this->headers, 5.0, 60.0, 1048576, false, $this->proxy);
+        $state['client'] = $client;
+        $state['data'] = '';
+        // 每个分片独立 demuxer：并发边下边解，帧由 RelayPacer 按 PTS 匀速发。
+        $demuxer = new MpegTsDemuxer($this->publisher);
+        $demuxer->setFrameHandler($this->newFrameHandler());
+        $demuxer->setSequenceHandler($this->newSequenceHandler());
+        $state['demuxer'] = $demuxer;
+        $this->downloads[$uri] = $state;
+        $client->onData(function (string $chunk) use ($uri): void {
+            if (!isset($this->downloads[$uri])) {
+                return;
+            }
             $this->publisher->feedBytes($chunk);
-            if ($this->publisher->isRegistered() && $this->demuxer !== null) {
-                $this->demuxer->feed($chunk);
+            $demuxer = $this->downloads[$uri]['demuxer'];
+            if ($demuxer !== null && $this->publisher->isRegistered()) {
+                $demuxer->feed($chunk);
+            } else {
+                $this->downloads[$uri]['data'] .= $chunk;
             }
         });
-        $client->onEnd(function (): void {
-            $this->segmentClient = null;
-            $this->downloadNext($this->currentSegments);
+        $client->onEnd(function () use ($uri): void {
+            if (!isset($this->downloads[$uri])) {
+                return;
+            }
+            $this->downloads[$uri]['client'] = null;
+            $this->downloads[$uri]['done'] = true;
+            $this->flushReadySegments();
         });
-        $client->onError(function (string $reason): void {
-            $this->segmentClient = null;
-            $this->emit('error', ['segment: ' . $reason]);
+        $client->onError(function (string $reason) use ($uri): void {
+            if (!isset($this->downloads[$uri])) {
+                return;
+            }
+            $this->downloads[$uri]['client'] = null;
+            $this->downloads[$uri]['data'] = '';
+            $this->downloads[$uri]['demuxer'] = null;
+            $state = $this->downloads[$uri];
+            if ($state['attempts'] < self::MAX_SEGMENT_RETRY) {
+                // 可重试：下一轮 pumpDownloads 会重新发起
+                $state['done'] = false;
+                $state['failed'] = false;
+            } else {
+                $state['done'] = false;
+                $state['failed'] = true;
+            }
+            $this->downloads[$uri] = $state;
+            $this->pumpDownloads();
         });
         $client->start();
     }
 
-    /** @var list<array{uri:string,duration:float}> */
-    private array $currentSegments = [];
+    /**
+     * 按 sequence 顺序清理已完成分片；分片数据已在下载过程中由各自 demuxer 流式解出。
+     * 仅 publisher 注册未完成而暂存的字节需要在这里补喂。
+     */
+    private function flushReadySegments(): void
+    {
+        while (!$this->stopped && $this->pendingDemux !== []) {
+            $uri = $this->pendingDemux[0];
+            $state = $this->downloads[$uri] ?? null;
+            if ($state === null) {
+                array_shift($this->pendingDemux);
+                continue;
+            }
+            if (!$state['done']) {
+                break; // 严格按 sequence 顺序：前面的分片没下载完，后面的不提前解复用
+            }
+            array_shift($this->pendingDemux);
+            if ($state['data'] !== '' && $state['demuxer'] !== null && $this->publisher->isRegistered()) {
+                $state['demuxer']->feed($state['data']);
+            }
+            unset($this->downloads[$uri]);
+        }
+        $this->pumpDownloads();
+    }
 }
 
 

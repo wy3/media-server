@@ -20,6 +20,7 @@ final class M3u8Parser
         $endList = false;
         $duration = 0.0;
         $variant = '';
+        $inStreamInf = false;
         $segments = [];
 
         foreach ($lines as $line) {
@@ -44,7 +45,11 @@ final class M3u8Parser
                 continue;
             }
             if (str_starts_with($line, '#EXT-X-STREAM-INF:')) {
-                $variant = '';
+                $inStreamInf = true;
+                continue;
+            }
+            if ($line === '#EXT-X-I-FRAME-STREAM-INF' || str_starts_with($line, '#EXT-X-I-FRAME-STREAM-INF:')) {
+                $inStreamInf = false;
                 continue;
             }
             if (str_starts_with($line, '#')) {
@@ -54,12 +59,20 @@ final class M3u8Parser
                 }
                 continue;
             }
-            if ($variant === '' && str_contains($body, '#EXT-X-STREAM-INF:')) {
-                $variant = self::resolve($baseUrl, $line);
+            // STREAM-INF 后第一个非注释行即 variant URI；master 中只取第一个。
+            if ($inStreamInf) {
+                if ($variant === '') {
+                    $variant = self::resolve($baseUrl, $line);
+                }
+                $inStreamInf = false;
                 continue;
             }
             if ($duration > 0) {
-                $segments[] = ['uri' => self::resolve($baseUrl, $line), 'duration' => $duration];
+                $segments[] = [
+                    'uri' => self::resolve($baseUrl, $line),
+                    'duration' => $duration,
+                    'sequence' => $sequence + count($segments),
+                ];
                 $duration = 0.0;
             }
         }

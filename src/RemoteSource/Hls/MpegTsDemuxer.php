@@ -33,6 +33,8 @@ final class MpegTsDemuxer
 
     /** @var callable(MediaFrame, int): void|null 首版 HLS pacing 用；null 时直接喂 publisher */
     private $frameHandler = null;
+    /** @var callable(MediaFrame): void|null 序列头帧（SPS/PPS/AAC config）单独回调，由调用方去重后立即发送 */
+    private $sequenceHandler = null;
 
     public function __construct(private readonly RemoteRelayPublisher $publisher)
     {
@@ -44,6 +46,23 @@ final class MpegTsDemuxer
     public function setFrameHandler(?callable $handler): void
     {
         $this->frameHandler = $handler;
+    }
+
+    /**
+     * @param callable(MediaFrame): void|null $handler 序列头回调
+     */
+    public function setSequenceHandler(?callable $handler): void
+    {
+        $this->sequenceHandler = $handler;
+    }
+
+    private function emitSequence(MediaFrame $frame): void
+    {
+        if ($this->sequenceHandler !== null) {
+            ($this->sequenceHandler)($frame);
+        } else {
+            $this->publisher->feedFrame($frame);
+        }
     }
 
     private function emitFrame(MediaFrame $frame, int $pts): void
@@ -141,37 +160,42 @@ final class MpegTsDemuxer
 
     private function parsePmt(string $payload): void
     {
-        if ($payload === '') {
+        if (strlen($payload) < 13) {
             return;
         }
         $pointer = ord($payload[0]);
         $offset = 1 + $pointer;
         $tableId = ord($payload[$offset] ?? 0);
-        if ($tableId !== 0x02) {
+        if ($tableId !== 0x02 || $offset + 12 > strlen($payload)) {
             return;
         }
-        $offset += 12;
-        if ($offset > strlen($payload) - 4) {
+        // PMT 固定头之后还有 program_info_length 描述区，必须先跳过才是 ES 列表。
+        $programInfoLength = ((ord($payload[$offset + 10]) & 0x0f) << 8) | ord($payload[$offset + 11]);
+        $offset += 12 + $programInfoLength;
+        if ($offset + 5 > strlen($payload)) {
             return;
         }
-        $streams = strlen($payload) - $offset - 4;
-        while ($streams >= 5 && $offset + 5 <= strlen($payload)) {
+        while ($offset + 5 <= strlen($payload)) {
             $type = ord($payload[$offset]);
             $esPid = ((ord($payload[$offset + 1]) & 0x1f) << 8) | ord($payload[$offset + 2]);
+            $esLen = ((ord($payload[$offset + 3]) & 0x0f) << 8) | ord($payload[$offset + 4]);
+            if ($offset + 5 + $esLen > strlen($payload)) {
+                return;
+            }
             if ($type === 0x1b && $this->videoPid === 0) {
                 $this->videoPid = $esPid;
-            } elseif ($type === 0x0f && $this->audioPid === 0) {
+            } elseif (($type === 0x0f || $type === 0x11) && $this->audioPid === 0) {
                 $this->audioPid = $esPid;
             }
-            $esLen = ((ord($payload[$offset + 3]) & 0x0f) << 8) | ord($payload[$offset + 4]);
             $esInfo = substr($payload, $offset + 5, $esLen);
-            // AVC video descriptor (tag 0x29) 里带 avcC（AVCConfigurationRecord）。
-            // 很多 TS 流（如 Apple 示例）把 SPS/PPS 只放在这里，视频 PES 里没有 SPS/PPS。
             if ($type === 0x1b && $this->sps === null) {
                 $this->parseAvcDescriptor($esInfo);
             }
             $offset += 5 + $esLen;
-            $streams -= 5 + $esLen;
+            // 循环可能把尾部 CRC 当成一条 ES；PID 0x1fff 是空包，直接结束。
+            if ($esPid === 0x1fff) {
+                return;
+            }
         }
     }
 
@@ -209,7 +233,7 @@ final class MpegTsDemuxer
     {
         $data = chr(0x17) . chr(AVCPacket::AVC_PACKET_TYPE_SEQUENCE_HEADER) . "\x00\x00\x00" . $avcc;
         $this->hasSequence = true;
-        $this->publisher->feedFrame(new VideoFrame($data, 0));
+        $this->emitSequence(new VideoFrame($data, 0));
     }
 
     private function handlePes(int $pid, string $pes): void
@@ -305,11 +329,13 @@ final class MpegTsDemuxer
             . chr(1) . pack('n', strlen($pps)) . $pps;
         $data = chr(0x17) . chr(AVCPacket::AVC_PACKET_TYPE_SEQUENCE_HEADER) . "\x00\x00\x00" . $avcc;
         // 序列头不参与 pacing，立即下发
-        $this->publisher->feedFrame(new VideoFrame($data, 0));
+        $this->emitSequence(new VideoFrame($data, 0));
     }
 
     private function handleAudio(string $payload, int $timestamp): void
     {
+        $sampleRates = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350];
+        $framePts = $timestamp;
         while ($payload !== '') {
             $sync = ord($payload[0]);
             if ($sync !== 0xff || (ord($payload[1]) & 0xf0) !== 0xf0) {
@@ -330,10 +356,12 @@ final class MpegTsDemuxer
                 $this->audioConfig = chr(($profile << 3) | ($sampleIndex >> 1))
                     . chr((($sampleIndex & 1) << 7) | ($channel << 3));
                 $seqPayload = chr(0xaf) . chr(AACPacket::AAC_PACKET_TYPE_SEQUENCE_HEADER) . $this->audioConfig;
-                $this->publisher->feedFrame(new AudioFrame($seqPayload, 0)); // 序列头立即下发
+                $this->emitSequence(new AudioFrame($seqPayload, 0)); // 序列头交给调用方去重后立即下发
             }
             $framePayload = chr(0xaf) . chr(AACPacket::AAC_PACKET_TYPE_RAW) . $raw;
-            $this->emitFrame(new AudioFrame($framePayload, $timestamp), $timestamp);
+            $this->emitFrame(new AudioFrame($framePayload, $framePts), $framePts);
+            $sampleRate = $sampleRates[$sampleIndex] ?? 48000;
+            $framePts += (int)max(1, round(1024 * 1000 / $sampleRate));
             $payload = substr($payload, $frameLen);
         }
     }

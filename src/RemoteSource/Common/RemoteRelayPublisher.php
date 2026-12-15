@@ -63,6 +63,8 @@ final class RemoteRelayPublisher extends EventEmitter implements PublishStreamIn
 
     private bool $registered = false;
     private bool $closed = false;
+    private bool $started = false;
+    private bool $statsRateInit = false;
     private int $statsWindowBytes = 0;
     private float $statsWindowTime = 0;
 
@@ -138,6 +140,7 @@ final class RemoteRelayPublisher extends EventEmitter implements PublishStreamIn
                 return;
             }
             $this->registered = true;
+            $this->started = false;
             $this->status('CONNECTING', 'publish registered');
         });
     }
@@ -145,6 +148,12 @@ final class RemoteRelayPublisher extends EventEmitter implements PublishStreamIn
     public function feedBytes(string $data): void
     {
         $this->bytesRead += strlen($data);
+    }
+
+    /** 是否已经开始收到媒体帧；未注册或空壳流不能对外上报 RUNNING。 */
+    public function hasStarted(): bool
+    {
+        return $this->started;
     }
 
     public function feedFrame(MediaFrame $frame): void
@@ -155,6 +164,7 @@ final class RemoteRelayPublisher extends EventEmitter implements PublishStreamIn
         if ($frame instanceof AudioFrame && $this->audioPolicy === 'ignore') {
             return;
         }
+        $this->started = true;
         $this->trackFrame($frame);
         if ($frame instanceof VideoFrame && !$this->isSequenceFrame($frame)) {
             $this->trackFps($frame->timestamp);
@@ -228,8 +238,17 @@ final class RemoteRelayPublisher extends EventEmitter implements PublishStreamIn
     {
         $now = microtime(true);
         $elapsed = $now - $this->statsWindowTime;
-        if ($elapsed > 0) {
-            $this->bytesReadRate = ($this->bytesRead - $this->statsWindowBytes) * 8 / $elapsed;
+        if ($elapsed <= 0) {
+            return;
+        }
+        $instantRate = ($this->bytesRead - $this->statsWindowBytes) * 8 / $elapsed;
+        // HLS 按分片下载，瞬时速率会在「下载中/下载间隔」之间跳变到 0，
+        // 不可信。用指数滑动平均平滑，且窗口天然覆盖多个分片周期。
+        if ($this->statsRateInit) {
+            $this->bytesReadRate = $this->bytesReadRate * 0.75 + $instantRate * 0.25;
+        } else {
+            $this->bytesReadRate = $instantRate;
+            $this->statsRateInit = true;
         }
         $this->statsWindowBytes = $this->bytesRead;
         $this->statsWindowTime = $now;
@@ -257,6 +276,7 @@ final class RemoteRelayPublisher extends EventEmitter implements PublishStreamIn
             $this->emit('on_close');
             MediaServer::clearStreamShmLayout($this->path);
         }
+        $this->started = false;
         $this->removeAllListeners();
     }
 

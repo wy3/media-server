@@ -4,13 +4,15 @@ declare(strict_types=1);
 
 namespace MediaServer\RemoteSource\Common;
 
+use Workerman\Connection\AsyncTcpConnection;
+
 /**
- * 非阻塞 HTTP 客户端：解析状态行、响应头和流式响应体。
+ * 非阻塞 HTTP 客户端：底层连接复用 Workerman AsyncTcpConnection（TLS/代理隧道由其处理），
+ * 本类只负责 HTTP 状态行、响应头与流式响应体解析。
  */
 final class AsyncHttpClient
 {
-    /** @var resource|null */
-    private $socket = null;
+    private ?AsyncTcpConnection $conn = null;
 
     private string $buffer = '';
     private bool $connected = false;
@@ -78,8 +80,6 @@ final class AsyncHttpClient
     /** @var string GET 请求的目标 URL（代理时用绝对形式） */
     private string $requestTarget = '';
 
-    private int $connectStage = 0; // 0=TCP连接中 1=等待CONNECT响应 2=正常HTTP响应
-
     public function start(): void
     {
         $parts = parse_url($this->url);
@@ -97,8 +97,6 @@ final class AsyncHttpClient
 
         $proxy = $this->proxyUrl !== '' ? parse_url($this->proxyUrl) : false;
         $useProxy = is_array($proxy) && isset($proxy['host']);
-        $connectHost = $useProxy ? (string)$proxy['host'] : $host;
-        $connectPort = $useProxy ? (int)($proxy['port'] ?? 80) : $port;
 
         // 请求目标：HTTP 走代理用绝对 URL；HTTPS 走代理先 CONNECT，之后用 origin-form
         $originPath = (string)($parts['path'] ?? '/');
@@ -109,66 +107,68 @@ final class AsyncHttpClient
             ? $scheme . '://' . $host . ($port === 80 ? '' : ':' . $port) . $originPath
             : $originPath;
 
-        // 直连 HTTPS 用 ssl://；走代理时先连 TCP，CONNECT 成功后再升级 TLS
-        $remote = (!$useProxy && $scheme === 'https' ? 'ssl://' : 'tcp://') . $connectHost . ':' . $connectPort;
-        $context = stream_context_create([
-            'ssl' => ['peer_name' => $host],
-        ]);
-        $socket = @stream_socket_client(
-            $remote,
-            $errno,
-            $errstr,
-            0,
-            STREAM_CLIENT_ASYNC_CONNECT,
-            $context
+        // 底层连接交给 Workerman AsyncTcpConnection：ssl:// 自带非阻塞 TLS 握手，
+        // proxyHttp 自带 HTTP CONNECT 隧道（含 200 响应校验），不再手写握手流程。
+        $transport = $scheme === 'https' ? 'ssl' : 'tcp';
+        $conn = new AsyncTcpConnection(
+            $transport . '://' . $host . ':' . $port,
+            ['ssl' => ['peer_name' => $host]]
         );
-        if ($socket === false) {
-            $this->fail($errstr !== '' ? $errstr : 'connect failed');
-            return;
+        $this->conn = $conn;
+
+        if ($useProxy) {
+            $conn->proxyHttp = (string)$proxy['host'] . ':' . (int)($proxy['port'] ?? 80);
+            if (isset($proxy['user'])) {
+                $conn->proxyAuthorization = 'Basic ' . base64_encode(
+                    rawurldecode((string)$proxy['user']) . ':' . rawurldecode((string)($proxy['pass'] ?? ''))
+                );
+            }
         }
-        stream_set_blocking($socket, false);
-        $this->socket = $socket;
-        $this->lastActivity = microtime(true);
-        $this->connectStage = 0;
-        $loop = \Workerman\Worker::getEventLoop();
-        $loop->onWritable($socket, function () use ($loop, $socket, $parts, $host, $port, $useProxy, $proxy, $scheme): void {
-            $loop->offWritable($socket);
-            if ($this->connected || $this->closed) {
+
+        $conn->onConnect = function () use ($conn, $host, $port, $useProxy, $proxy): void {
+            if ($this->closed) {
+                $conn->close();
                 return;
             }
-            $peer = stream_socket_get_name($socket, true);
-            if ($peer === false) {
-                $this->fail('connect failed');
+            $this->connected = true;
+            $this->lastActivity = microtime(true);
+            $this->sendHttpRequest($conn, $host, $port, $useProxy, $proxy);
+        };
+        $conn->onMessage = function ($conn, $data): void {
+            if ($this->closed) {
                 return;
             }
             $this->lastActivity = microtime(true);
-
-            if ($useProxy && $scheme === 'https') {
-                // 发 CONNECT，等待 200 后再做 TLS 握手和 HTTP 请求
-                $connect = "CONNECT {$host}:{$port} HTTP/1.1\r\n";
-                $connect .= 'Host: ' . $host . ':' . $port . "\r\n";
-                if (is_array($proxy) && isset($proxy['user'])) {
-                    $auth = base64_encode(rawurldecode((string)$proxy['user']) . ':' . rawurldecode((string)($proxy['pass'] ?? '')));
-                    $connect .= 'Proxy-Authorization: Basic ' . $auth . "\r\n";
+            $this->buffer .= (string)$data;
+            if (!$this->headersDone) {
+                $this->parseHeaders();
+                if (!$this->headersDone) {
+                    if (strlen($this->buffer) > $this->maxHeaderBytes) {
+                        $this->fail('headers too large');
+                    }
+                    return;
                 }
-                $connect .= "Proxy-Connection: keep-alive\r\n\r\n";
-                fwrite($socket, $connect);
-                $this->connectStage = 1;
-                $loop->onReadable($socket, $this->onProxyConnect(...));
-                return;
             }
+            $this->parseBody();
+        };
+        $conn->onError = function ($conn, int $code, string $msg): void {
+            $this->fail('connect error ' . $code . ': ' . $msg);
+        };
+        $conn->onClose = function (): void {
+            // 对端关闭：若响应体已收完会先走 complete()；否则按未收完处理。
+            if (!$this->closed) {
+                $this->complete();
+            }
+        };
 
-            $this->connected = true;
-            $this->connectStage = 2;
-            $this->sendHttpRequest($socket, $host, $port, $useProxy, $proxy);
-            $loop->onReadable($socket, $this->onReadable(...));
-        });
+        $conn->connect();
+        $this->lastActivity = microtime(true);
         $this->timer = \Workerman\Timer::add(0.5, function (): void {
             if ($this->closed) {
                 return;
             }
             $now = microtime(true);
-            if ($this->connectStage === 0 && ($now - $this->lastActivity) > $this->connectTimeout) {
+            if (!$this->connected && ($now - $this->lastActivity) > $this->connectTimeout) {
                 $this->fail('connect timeout');
                 return;
             }
@@ -181,10 +181,9 @@ final class AsyncHttpClient
     /**
      * 发送 HTTP GET 请求行和头。
      *
-     * @param resource $socket
      * @param array<string, mixed>|false $proxy
      */
-    private function sendHttpRequest($socket, string $host, int $port, bool $useProxy, $proxy): void
+    private function sendHttpRequest(AsyncTcpConnection $conn, string $host, int $port, bool $useProxy, $proxy): void
     {
         $request = 'GET ' . $this->requestTarget . " HTTP/1.1\r\n";
         $request .= 'Host: ' . $host . ($port === 80 || $port === 443 ? '' : ':' . $port) . "\r\n";
@@ -199,55 +198,7 @@ final class AsyncHttpClient
             $request .= $name . ': ' . $value . "\r\n";
         }
         $request .= "\r\n";
-        fwrite($socket, $request);
-    }
-
-    /**
-     * 处理 HTTP 代理 CONNECT 响应；成功后升级 TLS 并切到正常 HTTP 读取。
-     */
-    private function onProxyConnect(): void
-    {
-        if ($this->socket === null || $this->closed) {
-            return;
-        }
-        $data = fread($this->socket, 4096);
-        if ($data === false || $data === '') {
-            return;
-        }
-        $this->lastActivity = microtime(true);
-        // CONNECT 响应可能和后续 TLS 数据混在一起，先只解析头部
-        $pos = strpos($data, "\r\n\r\n");
-        if ($pos === false) {
-            $this->buffer .= $data;
-            return;
-        }
-        $head = substr($data, 0, $pos);
-        $rest = substr($data, $pos + 4);
-        if (!preg_match('~^HTTP/\d\.\d\s+200\b~', $head)) {
-            $this->fail('proxy CONNECT failed: ' . str_replace("\r\n", ' ', $head));
-            return;
-        }
-        $parts = parse_url($this->url);
-        $host = (string)($parts['host'] ?? '');
-        $loop = \Workerman\Worker::getEventLoop();
-        $loop->offReadable($this->socket);
-        // CONNECT 隧道建立后还没有 TLS 数据；非阻塞 socket 上 enable_crypto 会返回 false，
-        // 这里临时切回阻塞完成握手（单个连接一次，耗时很短），成功后恢复非阻塞。
-        stream_set_blocking($this->socket, true);
-        $ok = @stream_socket_enable_crypto($this->socket, true, STREAM_CRYPTO_METHOD_TLS_CLIENT);
-        stream_set_blocking($this->socket, false);
-        if ($ok !== true) {
-            $this->fail('proxy TLS handshake failed');
-            return;
-        }
-        $this->connected = true;
-        $this->connectStage = 2;
-        $this->sendHttpRequest($this->socket, $host, (int)($parts['port'] ?? 443), true, parse_url($this->proxyUrl));
-        if ($rest !== '') {
-            $this->buffer .= $rest;
-            $this->parseBody();
-        }
-        $loop->onReadable($this->socket, $this->onReadable(...));
+        $conn->send($request);
     }
 
     public function close(): void
@@ -260,12 +211,9 @@ final class AsyncHttpClient
             \Workerman\Timer::del($this->timer);
             $this->timer = 0;
         }
-        if ($this->socket !== null) {
-            $loop = \Workerman\Worker::getEventLoop();
-            $loop?->offReadable($this->socket);
-            $loop?->offWritable($this->socket);
-            fclose($this->socket);
-            $this->socket = null;
+        if ($this->conn !== null) {
+            $this->conn->close();
+            $this->conn = null;
         }
         if ($this->onClose !== null) {
             ($this->onClose)();
@@ -288,32 +236,6 @@ final class AsyncHttpClient
     public function headers(): array
     {
         return $this->responseHeaders;
-    }
-
-    private function onReadable(): void
-    {
-        if ($this->socket === null || $this->closed) {
-            return;
-        }
-        $data = fread($this->socket, 65536);
-        if ($data === false || $data === '') {
-            if (feof($this->socket)) {
-                $this->complete();
-            }
-            return;
-        }
-        $this->lastActivity = microtime(true);
-        $this->buffer .= $data;
-        if (!$this->headersDone) {
-            $this->parseHeaders();
-            if (!$this->headersDone) {
-                if (strlen($this->buffer) > $this->maxHeaderBytes) {
-                    $this->fail('headers too large');
-                }
-                return;
-            }
-        }
-        $this->parseBody();
     }
 
     private function parseHeaders(): void
