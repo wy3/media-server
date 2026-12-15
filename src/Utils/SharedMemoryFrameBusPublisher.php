@@ -60,32 +60,7 @@ class SharedMemoryFrameBusPublisher implements FrameBusInterface
     public function publish(MediaFrame $frame, PublishStreamInterface $publisher): void
     {
         $path = $publisher->getPublishPath();
-
-        // 每个 path 一个 slot，懒创建（arena 槽位来自 control 的 publish.req 下发）
-        if (!isset($this->segments[$path])) {
-            $layout = \MediaServer\MediaServer::getStreamShmLayout($path);
-            if (!isset($layout['arena'], $layout['slot'])) {
-                // 只支持 arena 模式；缺布局说明 control 还没下发，属协议错误。
-                throw new \RuntimeException("Missing arena layout for path: {$path}");
-            }
-            $this->segments[$path] = new SharedMemoryFrameBus(
-                $path, $this->frameSlots, $this->dataKb, true,
-                (int)$layout['arena'],
-                (int)$layout['slot'],
-                isset($layout['slotsPerArena']) ? max(1, (int)$layout['slotsPerArena']) : 0
-            );
-            // 段布局登记到共享内存目录：cover 等消费者无需 control 下发即可自发现
-            $this->directory ??= ShmStreamDirectory::open(true);
-            $this->directory?->register(
-                $path,
-                (int)$layout['arena'],
-                (int)$layout['slot'],
-                $this->segments[$path]->frameSlots(),
-                $this->segments[$path]->gopBlocks(),
-                isset($layout['slotsPerArena']) ? max(1, (int)$layout['slotsPerArena']) : 0,
-                $this->slotSize
-            );
-        }
+        $this->ensureSegment($path);
 
         // 帧序列化：MediaFrame 的 __toString() 就是 payload
         $payload = (string)$frame;
@@ -136,6 +111,39 @@ class SharedMemoryFrameBusPublisher implements FrameBusInterface
             $this->gopWarnedAt[$path] = $count;
             logger()->warning("GOP exceeds shm slots ({$count} frames), new players may read a broken GOP for {path}", ['path' => $path]);
         }
+    }
+
+    /**
+     * 确保该 path 的共享内存段已建立。
+     *
+     * 拉流配置拉流在 publish.req 成功后可能数秒才拿到第一帧；若此时不先建段，
+     * play 进程收到 notify.publish 后会 attach 一个尚未存在的段并退出。
+     */
+    public function ensureSegment(string $path): void
+    {
+        if (isset($this->segments[$path])) {
+            return;
+        }
+        $layout = \MediaServer\MediaServer::getStreamShmLayout($path);
+        if (!isset($layout['arena'], $layout['slot'])) {
+            throw new \RuntimeException("Missing arena layout for path: {$path}");
+        }
+        $this->segments[$path] = new SharedMemoryFrameBus(
+            $path, $this->frameSlots, $this->dataKb, true,
+            (int)$layout['arena'],
+            (int)$layout['slot'],
+            isset($layout['slotsPerArena']) ? max(1, (int)$layout['slotsPerArena']) : 0
+        );
+        $this->directory ??= ShmStreamDirectory::open(true);
+        $this->directory?->register(
+            $path,
+            (int)$layout['arena'],
+            (int)$layout['slot'],
+            $this->segments[$path]->frameSlots(),
+            $this->segments[$path]->gopBlocks(),
+            isset($layout['slotsPerArena']) ? max(1, (int)$layout['slotsPerArena']) : 0,
+            $this->slotSize
+        );
     }
 
     /**
@@ -198,3 +206,4 @@ class SharedMemoryFrameBusPublisher implements FrameBusInterface
         return false;
     }
 }
+

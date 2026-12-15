@@ -33,3 +33,5 @@ composer.lock
 /tests/bench/samples/
 /tests/bench/tools/
 workerman.log
+/runtime/
+*.pid

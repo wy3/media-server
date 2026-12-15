@@ -63,7 +63,7 @@ final class AdminApiProxy
      */
     private static function readLine($sock, ?int $mid = null): ?string
     {
-        $deadline = microtime(true) + 3.0;
+        $deadline = microtime(true) + 8.0;
         while (microtime(true) < $deadline) {
             $line = fgets($sock);
             if ($line === false || $line === '') {
@@ -100,6 +100,13 @@ final class AdminApiProxy
             'adminRecordList' => 'admin.record.list',
             'listCovers' => 'admin.cover.list',
             'refreshCover' => 'admin.cover.refresh',
+            'listRelaySources' => 'admin.relay.list',
+            'saveRelaySource' => 'admin.relay.save',
+            'removeRelaySource' => 'admin.relay.remove',
+            'startRelaySource' => 'admin.relay.start',
+            'stopRelaySource' => 'admin.relay.stop',
+            'getProxyUrl' => 'admin.relay.proxy.get',
+            'setProxyUrl' => 'admin.relay.proxy.set',
             default => null,
         };
         if ($op === null) {
@@ -117,25 +124,31 @@ final class AdminApiProxy
                 'publishBitrate' => 0, 'cpuPercent' => 0, 'playBitrate' => 0, 'nicInBps' => 0, 'nicOutBps' => 0, 'nicName' => '', 'nics' => [], 'time' => time(),
             ];
         }
-        stream_set_timeout($sock, 3);
+        stream_set_timeout($sock, 8);
         fwrite($sock, json_encode(['mid' => 0, 'op' => 'hello', 'role' => 'admin']) . "\n");
         self::readLine($sock);   // hello ok（registry 可能先推送 notify.hello，直到读到 mid=0 回复）
         fwrite($sock, json_encode(['mid' => 1, 'op' => $op] + $args) . "\n");
         $line = self::readLine($sock, 1);
         fclose($sock);
         $reply = $line !== null ? json_decode(trim($line), true) : null;
-        if (!is_array($reply) || !($reply['ok'] ?? false)) {
+        if (!is_array($reply)) {
+            $reply = null;
+        }
+        if ($reply === null) {
             if ($name === 'listPushStream' || $name === 'getPlayStreamCount') {
                 return [];
             }
             if ($name === 'admin.kick') {
-                return ['ok' => false, 'reason' => (string)($reply['reason'] ?? 'control unavailable')];
+                return ['ok' => false, 'reason' => 'control unavailable'];
             }
             if ($name === 'adminRecordSet') {
-                return ['ok' => false, 'reason' => (string)($reply['reason'] ?? 'control unavailable')];
+                return ['ok' => false, 'reason' => 'control unavailable'];
             }
             if ($name === 'adminRecordList') {
                 return [];
+            }
+            if (in_array($name, ['listRelaySources', 'saveRelaySource', 'removeRelaySource', 'startRelaySource', 'stopRelaySource', 'getProxyUrl', 'setProxyUrl'], true)) {
+                return ['ok' => false, 'reason' => 'control unavailable'];
             }
             return [
                 'publishCount' => 0, 'playCount' => 0, 'uptime' => 0,
@@ -156,6 +169,18 @@ final class AdminApiProxy
         }
         if ($name === 'adminRecordList') {
             return (array)($reply['switches'] ?? []);
+        }
+        if ($name === 'listRelaySources') {
+            return (array)($reply['sources'] ?? []);
+        }
+        if (in_array($name, ['saveRelaySource', 'removeRelaySource', 'startRelaySource', 'stopRelaySource', 'setProxyUrl'], true)) {
+            return [
+                'ok' => (bool)($reply['ok'] ?? false),
+                'reason' => (string)($reply['reason'] ?? ''),
+            ];
+        }
+        if ($name === 'getProxyUrl') {
+            return (string)($reply['proxyUrl'] ?? '');
         }
         if ($name === 'listCovers') {
             return (array)($reply['covers'] ?? []);

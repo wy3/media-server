@@ -322,11 +322,41 @@ class MediaServer
         ];
     }
 
+    /**
+     * 代理地址脱敏：只隐藏 user:pass，保留协议/主机/端口。
+     */
+    private static function maskProxyUrl(string $url): string
+    {
+        if ($url === '') {
+            return '';
+        }
+        $parts = parse_url($url);
+        if (!is_array($parts)) {
+            return '';
+        }
+        $out = ($parts['scheme'] ?? 'http') . '://';
+        if (isset($parts['user'])) {
+            $out .= $parts['user'] . ':***@';
+        }
+        $out .= (string)($parts['host'] ?? '');
+        if (isset($parts['port'])) {
+            $out .= ':' . $parts['port'];
+        }
+        return $out;
+    }
+
     static public function getSettings(): array
     {
         return [
             'server' => [
+                'ingestRtmpPort' => ServerConfig::$ingestRtmpPort,
+                'ingestHttpPort' => ServerConfig::$ingestHttpPort,
+                'playRtmpPort' => ServerConfig::$playRtmpPort,
                 'playHttpPort' => ServerConfig::$playHttpPort,
+                'playbackHttpPort' => ServerConfig::$playbackHttpPort,
+                'adminHttpPort' => ServerConfig::$adminHttpPort,
+                'registryPort' => ServerConfig::$registryPort,
+                'proxyUrl' => self::maskProxyUrl(ServerConfig::$proxyUrl),
             ],
             'recorder' => [
                 'enabled' => RecorderManager::$enabled,
@@ -419,6 +449,8 @@ class MediaServer
                 if ($pub instanceof RtmpStream) {
                     $pub->updateDataStats();
                 } elseif ($pub instanceof \MediaServer\Flv\FlvPublisherStream) {
+                    $pub->updateDataStats();
+                } elseif (method_exists($pub, 'updateDataStats')) {
                     $pub->updateDataStats();
                 }
                 // fps 探测：连接入池后隔一个统计周期结算（约首帧后 5~10s），与旧一次性 Timer 口径一致
@@ -667,7 +699,7 @@ class MediaServer
             self::delPublishStream($path);
 
             // 推流结束通知（fire-and-forget，control 广播 notify.unpublish）
-            self::$registryClient->send('publish.end', ['path' => $path]);
+            self::$registryClient->send('publish.end', ['path' => $path, 'pid' => getmypid()]);
 
         });
 

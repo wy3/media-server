@@ -19,6 +19,7 @@ use MediaServer\Process\ControlProcess;
 use MediaServer\Process\CoverProcess;
 use MediaServer\Process\IngestProcess;
 use MediaServer\Process\PlayProcess;
+use MediaServer\Process\RelayProcess;
 use MediaServer\ServerConfig;
 use Workerman\Worker;
 
@@ -61,6 +62,12 @@ if (ServerConfig::$playCount > 0) {
     );
     $playWorker->count = ServerConfig::$playCount;
     $playWorker->reusePort = true;
+}
+
+// relay：远端源拉流池（无监听端口）；稳定分片到各 worker
+if (ServerConfig::$relayCount > 0) {
+    $relayWorker = RelayProcess::run(ServerConfig::$registryClientAddr);
+    $relayWorker->count = ServerConfig::$relayCount;
 }
 
 // record：录像池（无监听端口）；由 control 指派任务

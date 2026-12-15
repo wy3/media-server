@@ -1,5 +1,5 @@
 import { useAdminStore } from '@/stores/admin'
-import type { MonitorSnapshot, PlayCount, RecordFile, ServerStats, Settings, StreamInfo, CoverInfo } from '@/types'
+import type { MonitorSnapshot, PlayCount, RecordFile, ServerStats, Settings, StreamInfo, CoverInfo, RelaySource } from '@/types'
 import { createApi } from './useApi'
 
 export function useAdminData() {
@@ -63,5 +63,33 @@ export function useAdminData() {
     await api('refreshCover', { path })
   }
 
-  return { store, api, loadSettings, refreshDashboard, refreshLive, applySnapshot, records, kick, setRecordEnabled, recordSwitches, listCovers, refreshCover }
+  async function relaySources(): Promise<RelaySource[]> {
+    return await api<RelaySource[]>('listRelaySources')
+  }
+
+  async function saveRelaySource(source: RelaySource): Promise<{ ok: boolean; reason: string }> {
+    return await api<{ ok: boolean; reason: string }>('saveRelaySource', { source })
+  }
+
+  async function removeRelaySource(id: string): Promise<{ ok: boolean; reason: string }> {
+    return await api<{ ok: boolean; reason: string }>('removeRelaySource', { id })
+  }
+
+  async function startRelaySource(id: string): Promise<{ ok: boolean; reason: string }> {
+    return await api<{ ok: boolean; reason: string }>('startRelaySource', { id })
+  }
+
+  async function stopRelaySource(id: string): Promise<{ ok: boolean; reason: string }> {
+    return await api<{ ok: boolean; reason: string }>('stopRelaySource', { id })
+  }
+
+  async function getProxyUrl(): Promise<string> {
+    return await api<string>('getProxyUrl')
+  }
+
+  async function setProxyUrl(url: string): Promise<{ ok: boolean; reason: string }> {
+    return await api<{ ok: boolean; reason: string }>('setProxyUrl', { proxyUrl: url })
+  }
+
+  return { store, api, loadSettings, refreshDashboard, refreshLive, applySnapshot, records, kick, setRecordEnabled, recordSwitches, listCovers, refreshCover, relaySources, saveRelaySource, removeRelaySource, startRelaySource, stopRelaySource, getProxyUrl, setProxyUrl }
 }

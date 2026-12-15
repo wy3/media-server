@@ -72,7 +72,7 @@ final class IngestProcess
                         $pub->close();
                     }
                 }
-            });
+            }, 'ingest');
         };
         return $worker;
     }

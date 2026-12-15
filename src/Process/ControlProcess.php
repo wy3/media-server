@@ -25,6 +25,7 @@ final class ControlProcess
         // 绑核测试：control 固定绑第一个物理核心（offset=0）
         $registry->onWorkerStart = function ($w) {
             bind_worker_cpu($w->id ?? 0, 0);
+            StreamRegistryControl::initRelayManager();
         };
         return $registry;
     }

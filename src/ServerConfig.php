@@ -17,6 +17,8 @@ final class ServerConfig
     public static int $ingestCount = 1;
     public static int $playCount = 1;
     public static int $recordCount = 1;
+    /** 拉流配置拉流 worker 数（MP_RELAY_COUNT） */
+    public static int $relayCount = 1;
 
     // ── 推流进程（ingest）：RTMP 推流 + HTTP-FLV 推流 ──
     public static string $ingestRtmpHost = '0.0.0.0';
@@ -53,6 +55,9 @@ final class ServerConfig
 
     /** 录像开关（control 创建录像任务、record worker 执行录像） */
     public static bool $recordingEnabled = true;
+
+    /** 全局 HTTP 代理地址（如 http://127.0.0.1:7890），空=不用代理 */
+    public static string $proxyUrl = '';
 
     /** 单轮刷帧处理下一路流前的时间预算（毫秒，MP_POLL_BUDGET_MS） */
     public static float $pollBudgetMs = 4.0;
@@ -99,6 +104,8 @@ final class ServerConfig
             'MP_INGEST_COUNT' => &self::$ingestCount,
             'MP_PLAY_COUNT' => &self::$playCount,
             'MP_RECORD_COUNT' => &self::$recordCount,
+            'MP_RELAY_COUNT' => &self::$relayCount,
+            'MP_PROXY_URL' => &self::$proxyUrl,
         ];
         foreach ($map as $envName => &$prop) {
             $v = getenv($envName);
@@ -113,3 +120,4 @@ final class ServerConfig
         }
     }
 }
+

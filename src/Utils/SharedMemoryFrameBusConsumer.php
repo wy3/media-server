@@ -77,6 +77,9 @@ class SharedMemoryFrameBusConsumer
     /** @var array<string, array> path => 流的 shm 布局（control 下发，含 arena 槽位） */
     private array $streamShm = [];
 
+    /** @var array<string, int> path => segmentKey 缓存（unpublish 时 layout 可能已清） */
+    private array $pathKeys = [];
+
     /**
      * 流的段定位键（crc32("a{arena}:{slot}")）。
      *
@@ -453,10 +456,20 @@ class SharedMemoryFrameBusConsumer
             // 同步给 MediaServer：hasPublishStream 探测 arena 段、以及
             // addShmPublishStream 构造 ShmPublishStream 时从这里取 arena 槽位
             \MediaServer\MediaServer::setStreamShmLayout($path, $shm);
-        \MediaServer\MediaServer::addShmPublishStream($path);
+            try {
+                \MediaServer\MediaServer::addShmPublishStream($path);
+            } catch (\RuntimeException $e) {
+                // shm 段可能尚未由生产者建立（如拉流配置首帧到达前），pollFrames 会重试
+            }
         }
         $this->registerPath($path);
-        $key = $this->segmentKey($path);
+        try {
+            $key = $this->segmentKey($path);
+            $this->pathKeys[$path] = $key;
+        } catch (\RuntimeException $e) {
+            // 尚未拿到布局（如首次 publish），pollFrames 拿到后再重试
+            return;
+        }
         if (!isset($this->segments[$key])) {
             try {
                 $this->segments[$key] = $this->openSegment($path);
@@ -502,7 +515,18 @@ class SharedMemoryFrameBusConsumer
                 $path = (string)($ev['path'] ?? '');
                 if ($path === '') break;
                 unset($this->subscribed[$path], $this->awaiting[$path]);
-                $key = $this->segmentKey($path);
+                $key = $this->pathKeys[$path] ?? null;
+                if ($key === null) {
+                    try {
+                        $key = $this->segmentKey($path);
+                    } catch (\RuntimeException $e) {
+                        // 从未拿到布局（流还没真正开始），无需清理段状态
+                        unset($this->streamShm[$path]);
+                        \MediaServer\MediaServer::clearStreamShmLayout($path);
+                        \MediaServer\MediaServer::clearShmPublishStream($path);
+                        break;
+                    }
+                }
                 if (isset($this->segments[$key]) || isset($this->lastReadSeq[$key])) {
                     $this->streamEnded[$key] = true;
                     foreach ($this->endCallbacks as $cb) {
@@ -514,7 +538,7 @@ class SharedMemoryFrameBusConsumer
                     }
                     unset($this->lastReadSeq[$key], $this->seqFed[$key], $this->gapWarned[$key], $this->segments[$key]);
                 }
-                unset($this->streamShm[$path]);
+                unset($this->streamShm[$path], $this->pathKeys[$path]);
                 \MediaServer\MediaServer::clearStreamShmLayout($path);
                 \MediaServer\MediaServer::clearShmPublishStream($path);
                 break;
@@ -588,6 +612,12 @@ class SharedMemoryFrameBusConsumer
             if ($seg === null) {
                 try {
                     $this->segments[$key] = $this->openSegment($path);
+                    // 段刚建好时补注册 publisher，供 GOP 回填和 startPlay 判定使用
+                    try {
+                        \MediaServer\MediaServer::addShmPublishStream($path);
+                    } catch (\RuntimeException $e) {
+                        // 段头未就绪，下一轮再试
+                    }
                 } catch (\RuntimeException $e) {
                     continue;
                 }
@@ -729,3 +759,4 @@ class SharedMemoryFrameBusConsumer
         unset($this->callbacks[$key], $this->segments[$key], $this->paths[$key], $this->lastReadSeq[$key], $this->seqFed[$key]);
     }
 }
+

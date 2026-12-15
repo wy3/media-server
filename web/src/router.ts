@@ -11,6 +11,7 @@ const routes = [
       { path: 'dashboard', name: 'dashboard', component: () => import('@/views/DashboardView.vue') },
       { path: 'live', name: 'live', component: () => import('@/views/LiveView.vue') },
       { path: 'record', name: 'record', component: () => import('@/views/RecordView.vue') },
+      { path: 'relay', name: 'relay', component: () => import('@/views/RelaySourcesView.vue') },
       { path: 'settings', name: 'settings', component: () => import('@/views/SettingsView.vue') },
     ],
   },

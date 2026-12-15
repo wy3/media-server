@@ -59,9 +59,43 @@ export interface RecordFile {
   file: string
 }
 export interface Settings {
-  server: { playHttpPort: number }
+  server: {
+    ingestRtmpPort: number
+    ingestHttpPort: number
+    playRtmpPort: number
+    playHttpPort: number
+    playbackHttpPort: number
+    adminHttpPort: number
+    registryPort: number
+    proxyUrl?: string
+  }
   recorder: { enabled: boolean; recordPath: string; fragmentDurationMs: number; segmentDurationMs: number }
   admin: { username: string }
+}
+
+export interface RelaySource {
+  id: string
+  name: string
+  type: 'http-flv' | 'ws-flv' | 'hls'
+  url: string
+  localPath: string
+  autoStart: boolean
+  audioPolicy: 'use' | 'ignore'
+  useProxy: boolean
+  headers: Record<string, string>
+  status: 'STOPPED' | 'CONNECTING' | 'RUNNING' | 'RETRYING' | 'ERROR'
+  reason: string
+  retryCount: number
+  ownerPid: number
+  epoch: number
+  lastConnectedAt: number
+  lastErrorAt: number
+  bytesReadRate: number
+  videoCodecName: string
+  audioCodecName: string
+  videoWidth: number
+  videoHeight: number
+  videoFps: number
 }
 
 export interface CoverInfo {
