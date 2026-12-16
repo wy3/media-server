@@ -522,14 +522,17 @@ class MediaServer
         if (isset(self::$publishStream[$path])) return true;
 
         if (self::$shmStreamDiscovery) {
-            // 只支持 arena 模式：段 key = keyForArena。
-            // 未拿到 arena 布局说明还没收到 control 下发，此时不认为流存在。
-            $layout = self::getStreamShmLayout($path);
-            if (isset($layout['arena'], $layout['slot'])) {
-                $key = SharedMemoryFrameBus::keyForArena((int)$layout['arena']);
+            // 布局权威源是 ShmStreamDirectory：control 只通知流开始/结束，
+            // 消费进程从这里读取 arena 槽位并探测 shm 段是否已建立。
+            $dir = \MediaServer\Utils\ShmStreamDirectory::open(false);
+            $entry = $dir?->get($path);
+            if (is_array($entry) && isset($entry['arena'], $entry['slot'])) {
+                $key = SharedMemoryFrameBus::keyForArena((int)$entry['arena']);
                 $shm = @shmop_open($key, 'w', 0, 0);
                 if ($shm !== false) {
                     shmop_close($shm);
+                    // ShmPublishStream 构造需要 control 下发的布局；这里用目录条目补齐。
+                    self::setStreamShmLayout($path, $entry);
                     self::addShmPublishStream($path);
                     return true;
                 }

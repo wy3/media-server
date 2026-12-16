@@ -181,7 +181,7 @@ final class CoverProcess
     ): void {
         try {
             $bus = new SharedMemoryFrameBus(
-                $path, 0, 0, false,
+                $path, false,
                 $arena,
                 $slot,
                 $slotsPerArena,

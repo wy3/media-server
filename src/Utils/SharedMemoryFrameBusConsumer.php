@@ -74,20 +74,27 @@ class SharedMemoryFrameBusConsumer
     /** @var array<string, float> path => awaiting 起始时刻（等待推流开始） */
     private array $awaiting = [];
 
-    /** @var array<string, array> path => 流的 shm 布局（control 下发，含 arena 槽位） */
-    private array $streamShm = [];
-
     /** @var array<string, int> path => segmentKey 缓存（unpublish 时 layout 可能已清） */
     private array $pathKeys = [];
 
     /**
-     * 流的段定位键（crc32("a{arena}:{slot}")）。
-     *
-     * 只支持 arena 模式；缺少布局说明注册协议异常，直接抛错暴露。
+     * 消费端布局权威源是 ShmStreamDirectory：control 只通知流的开始/结束，
+     * 段布局由生产进程登记到目录，消费进程自行读取。读不到直接抛错，
+     * 不回退到 control 下发的布局。
      */
+    private function resolveLayout(string $path): array
+    {
+        $dir = ShmStreamDirectory::open(false);
+        $entry = $dir?->get($path);
+        if (is_array($entry) && isset($entry['arena'], $entry['slot'])) {
+            return $entry;
+        }
+        throw new \RuntimeException("Missing shm directory entry for path: {$path}");
+    }
+
     private function segmentKey(string $path): int
     {
-        $layout = $this->streamShm[$path] ?? \MediaServer\MediaServer::getStreamShmLayout($path);
+        $layout = $this->resolveLayout($path);
         if (!isset($layout['arena'], $layout['slot'])) {
             throw new \RuntimeException("Missing arena layout for path: {$path}");
         }
@@ -95,20 +102,20 @@ class SharedMemoryFrameBusConsumer
     }
 
     /**
-     * 构造该流的段访问对象（使用 control 下发的 arena slot 布局）。
+     * 构造该流的段访问对象（布局从 ShmStreamDirectory 读取）。
      */
     private function openSegment(string $path): SharedMemoryFrameBus
     {
-        $layout = $this->streamShm[$path] ?? \MediaServer\MediaServer::getStreamShmLayout($path);
+        $layout = $this->resolveLayout($path);
         if (!isset($layout['arena'], $layout['slot'])) {
             throw new \RuntimeException("Missing arena layout for path: {$path}");
         }
         return new SharedMemoryFrameBus(
-            $path, $this->frameSlots, $this->dataKb, false,
+            $path, false,
             (int)$layout['arena'],
             (int)$layout['slot'],
             isset($layout['slotsPerArena']) ? max(1, (int)$layout['slotsPerArena']) : 0,
-            isset($layout['slotSize']) ? (int)$layout['slotSize'] : 0
+            (int)($layout['slotSize'] ?? 0)
         );
     }
 
@@ -127,8 +134,6 @@ class SharedMemoryFrameBusConsumer
     private $playerCloseHandler = null;
 
     /**
-     * @param int $frameSlots 帧索引槽数
-     * @param int $dataKb 单个 GOP 环容量 KB
      * @param float $idleInterval 无帧可发时的退避间隔秒（有帧时固定 0 间隔自续）
      * @param bool $playerDriven 刷帧循环是否由播放端驱动：
      *   true  → 首个播放端接入时启动、最后一个播放端离开时停止（play 进程）；
@@ -136,8 +141,6 @@ class SharedMemoryFrameBusConsumer
      */
     public function __construct(
         StreamRegistryClient $registry,
-        private readonly int $frameSlots = 0,
-        private readonly int $dataKb = 0,
         private readonly float $idleInterval = 0.05,
         private readonly bool $playerDriven = false
     ) {
@@ -359,8 +362,7 @@ class SharedMemoryFrameBusConsumer
             if ($reply['state'] === 'publishing') {
                 $this->subscribed[$path] = true;
                 unset($this->awaiting[$path]);
-                $this->streamShm[$path] = $reply['shm'];
-                $this->activateStream($path, $this->streamShm[$path]);
+                $this->activateStream($path);
                 return;
             }
             // awaiting：流还没推，挂起等 notify.publish，10s 超时关闭
@@ -447,22 +449,10 @@ class SharedMemoryFrameBusConsumer
 
     /**
      * 激活一路流（publish 事件/hello 快照/subscribe.req publishing 回复）。
-     *
-     * @param array<string, mixed> $shm control 下发的 shm 布局
+     * 布局从 ShmStreamDirectory 自行读取，control 只通知流的开始/结束。
      */
-    private function activateStream(string $path, array $shm = []): void
+    private function activateStream(string $path): void
     {
-        if ($shm !== []) {
-            $this->streamShm[$path] = $shm;
-            // 同步给 MediaServer：hasPublishStream 探测 arena 段、以及
-            // addShmPublishStream 构造 ShmPublishStream 时从这里取 arena 槽位
-            \MediaServer\MediaServer::setStreamShmLayout($path, $shm);
-            try {
-                \MediaServer\MediaServer::addShmPublishStream($path);
-            } catch (\RuntimeException $e) {
-                // shm 段可能尚未由生产者建立（如拉流配置首帧到达前），pollFrames 会重试
-            }
-        }
         $this->registerPath($path);
         try {
             $key = $this->segmentKey($path);
@@ -508,8 +498,7 @@ class SharedMemoryFrameBusConsumer
                 if ($path === '') break;
                 $this->subscribed[$path] = true;
                 unset($this->awaiting[$path]);   // 等到了（如果在等）
-                $shm = is_array($ev['shm'] ?? null) ? $ev['shm'] : [];
-                $this->activateStream($path, $shm);
+                $this->activateStream($path);
                 break;
 
             case 'notify.unpublish':
@@ -522,7 +511,6 @@ class SharedMemoryFrameBusConsumer
                         $key = $this->segmentKey($path);
                     } catch (\RuntimeException $e) {
                         // 从未拿到布局（流还没真正开始），无需清理段状态
-                        unset($this->streamShm[$path]);
                         \MediaServer\MediaServer::clearStreamShmLayout($path);
                         \MediaServer\MediaServer::clearShmPublishStream($path);
                         break;
@@ -539,7 +527,7 @@ class SharedMemoryFrameBusConsumer
                     }
                     unset($this->lastReadSeq[$key], $this->seqFed[$key], $this->gapWarned[$key], $this->segments[$key]);
                 }
-                unset($this->streamShm[$path], $this->pathKeys[$path]);
+                unset($this->pathKeys[$path]);
                 \MediaServer\MediaServer::clearStreamShmLayout($path);
                 \MediaServer\MediaServer::clearShmPublishStream($path);
                 break;
@@ -613,12 +601,6 @@ class SharedMemoryFrameBusConsumer
             if ($seg === null) {
                 try {
                     $this->segments[$key] = $this->openSegment($path);
-                    // 段刚建好时补注册 publisher，供 GOP 回填和 startPlay 判定使用
-                    try {
-                        \MediaServer\MediaServer::addShmPublishStream($path);
-                    } catch (\RuntimeException $e) {
-                        // 段头未就绪，下一轮再试
-                    }
                 } catch (\RuntimeException $e) {
                     continue;
                 }

@@ -104,41 +104,33 @@ class SharedMemoryFrameBus
 
     /**
      * @param string $path 推流路径
-     * @param int $frameSlots 帧索引槽数（0=默认 200，约 3s GOP @30fps+交错音频）
-     * @param int $dataKb GOP 环容量 KB（0=默认 2048KB ≈ 4Mbps 2s GOP 的 2 倍余量）
-     * @param bool $create 不存在时是否创建（生产者=true，消费者=false）
+     * @param bool $create 是否创建段（生产者=true；消费者=false，布局从段头读）
      * @param int $arenaIndex arena 段序号（必须 >=0）
      * @param int $slotIndex arena 内槽位序号（必须 >=0）
-     * @param int $slotsPerArena 每段槽数（创建 arena 段时的段容量）
-     * @param int $slotSize 单槽字节数（control 下发的权威值；0=本地按 frameSlots/dataKb 推导）
+     * @param int $slotsPerArena 每段槽数
+     * @param int $slotSize 单槽字节数（control 下发的权威布局）
+     * @param int $frameSlots 帧索引槽数（仅 create=true 时必传）
+     * @param int $gopBlocks GOP 环块数（仅 create=true 时必传）
      */
     public function __construct(
         private readonly string $path,
-        int $frameSlots = 0,
-        int $dataKb = 0,
-        bool $create = false,
+        bool $create,
         int $arenaIndex,
         int $slotIndex,
-        int $slotsPerArena = 0,
-        int $slotSize = 0
+        int $slotsPerArena,
+        int $slotSize,
+        int $frameSlots = 0,
+        int $gopBlocks = 0
     ) {
         if (!extension_loaded('shmop')) {
             throw new \RuntimeException('SharedMemoryFrameBus requires ext-shmop');
         }
-
-        // 内存预算 = 一个 GOP 的数据量：
-        // 默认 2MB GOP 环 + 200×40B 索引 ≈ 2.1MB/流（最初布局 42MB/流）
-        $this->frameSlots = $frameSlots > 0 ? $frameSlots : 200;
-        $this->gopBlocks = $dataKb > 0 ? (int)ceil($dataKb * 1024 / self::GOP_BLOCK) : 512;
-
-        // 单 slot 布局：段头(4KB) + 4×64KB 序列头 + 帧索引(frameSlots×40) + GOP 环(gopBlocks×4KB)
-        // slotSize 优先用 control 下发的权威值；传入 0 时才本地推导（兼容旧调用方）。
-        if ($slotSize <= 0) {
-            $slotSize = self::HEADER_SIZE
-                + 4 * self::SEQ_SLOT_SIZE
-                + $this->frameSlots * self::FRAME_HEAD
-                + $this->gopBlocks * self::GOP_BLOCK;
+        if ($create && ($frameSlots <= 0 || $gopBlocks <= 0 || $slotSize <= 0)) {
+            throw new \RuntimeException("Missing shm layout for path: {$path}");
         }
+        // 布局来源：生产者用 control 下发的权威值；消费者从段头读取（下方 header 校正）。
+        $this->frameSlots = $frameSlots;
+        $this->gopBlocks = $gopBlocks;
 
         // 一路流占 arena 段内一个 slot（key 共享、偏移平移）。
         // 缺少 arena 布局属配置/协议错误，直接抛错暴露，不做静默降级。

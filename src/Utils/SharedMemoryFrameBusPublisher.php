@@ -37,9 +37,6 @@ class SharedMemoryFrameBusPublisher implements FrameBusInterface
     /** @var array<string, int> path => 上次告警的 GOP 帧数 */
     private array $dropWarnedAt = [];
 
-    /** 共享内存流目录（生产者登记/注销段布局，供任意进程自发现） */
-    private ?ShmStreamDirectory $directory = null;
-
     /** 单个 slot 的字节数（由构造参数推导，登记到目录时下发） */
     private int $slotSize;
 
@@ -128,22 +125,17 @@ class SharedMemoryFrameBusPublisher implements FrameBusInterface
         if (!isset($layout['arena'], $layout['slot'])) {
             throw new \RuntimeException("Missing arena layout for path: {$path}");
         }
+        $frameSlots = isset($layout['frameSlots']) ? (int)$layout['frameSlots'] : $this->frameSlots;
+        $gopKb = isset($layout['gopKb']) ? (int)$layout['gopKb'] : $this->dataKb;
+        $gopBlocks = $gopKb > 0 ? (int)ceil($gopKb * 1024 / 4096) : 0;
         $this->segments[$path] = new SharedMemoryFrameBus(
-            $path, $this->frameSlots, $this->dataKb, true,
+            $path, true,
             (int)$layout['arena'],
             (int)$layout['slot'],
             isset($layout['slotsPerArena']) ? max(1, (int)$layout['slotsPerArena']) : 0,
-            isset($layout['slotSize']) ? (int)$layout['slotSize'] : 0
-        );
-        $this->directory ??= ShmStreamDirectory::open(true);
-        $this->directory?->register(
-            $path,
-            (int)$layout['arena'],
-            (int)$layout['slot'],
-            $this->segments[$path]->frameSlots(),
-            $this->segments[$path]->gopBlocks(),
-            isset($layout['slotsPerArena']) ? max(1, (int)$layout['slotsPerArena']) : 0,
-            $this->slotSize
+            isset($layout['slotSize']) ? (int)$layout['slotSize'] : 0,
+            $frameSlots,
+            $gopBlocks
         );
     }
 
@@ -153,9 +145,6 @@ class SharedMemoryFrameBusPublisher implements FrameBusInterface
      */
     public function notifyStreamEnd(string $path): void
     {
-        // 先从共享内存目录注销，避免消费者继续看到已结束的流
-        $this->directory?->unregister($path);
-
         unset(
             $this->segments[$path],
             $this->gopCount[$path],

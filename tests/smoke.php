@@ -169,7 +169,7 @@ check('MP_POLL_BUDGET_MS 生效', ServerConfig::$pollBudgetMs === 7.5, 'got ' . 
 putenv('MP_POLL_BUDGET_MS');
 ServerConfig::$pollBudgetMs = 4.0;
 
-$consumer = new SharedMemoryFrameBusConsumer(new StreamRegistryClient('127.0.0.1:1'), 0, 0, 0.01, false);
+$consumer = new SharedMemoryFrameBusConsumer(new StreamRegistryClient('127.0.0.1:1'), 0.01, false);
 $dispatchReflection = new ReflectionMethod(SharedMemoryFrameBusConsumer::class, 'dispatch');
 check('dispatch 支持 deadline 与帧数上限', count($dispatchReflection->getParameters()) === 4);
 
@@ -243,7 +243,8 @@ unset(\MediaServer\MediaServer::$playerStream['/live/test']);
 echo "== 环满丢帧 ==\n";
 $shmPath = '/live/smoke-ring-' . bin2hex(random_bytes(4));
 $smokeArena = random_int(1, 100000);
-$bus = new SharedMemoryFrameBus($shmPath, 32, 4, true, $smokeArena, 0, 4);
+$smokeSlotSize = 4096 + 4 * 65536 + 32 * 40 + 1 * 4096;
+$bus = new SharedMemoryFrameBus($shmPath, true, $smokeArena, 0, 4, $smokeSlotSize, 32, 1);
 $keyPayload = str_repeat('K', 2048);
 $smallPayload = str_repeat('P', 256);
 check('I 帧写入成功', $bus->write($keyPayload, true) > 0);

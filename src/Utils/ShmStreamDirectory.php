@@ -192,6 +192,33 @@ final class ShmStreamDirectory
     }
 
     /**
+     * 按 path 查询单条流的完整布局。
+     *
+     * 消费进程从 control 只拿到「流开始/结束」的基础通知，段布局统一从这里读。
+     * 一次整块读条目区后在内存里按哈希位置线性探测，与 findEntry 同构。
+     *
+     * @return array{path:string,arena:int,slot:int,frameSlots:int,gopBlocks:int,slotsPerArena:int,slotSize:int,pid:int,updatedAt:int}|null
+     */
+    public function get(string $path): ?array
+    {
+        if ($this->shm === false || $path === '') return null;
+        $raw = shmop_read($this->shm, self::HEADER_SIZE, self::CAPACITY * self::ENTRY_SIZE);
+        if ($raw === false || strlen($raw) < self::CAPACITY * self::ENTRY_SIZE) return null;
+
+        $start = crc32($path) % self::CAPACITY;
+        for ($i = 0; $i < self::CAPACITY; $i++) {
+            $index = ($start + $i) % self::CAPACITY;
+            $off = $index * self::ENTRY_SIZE;
+            $state = unpack('N', substr($raw, $off, 4))[1];
+            if ($state !== 1) continue;
+            if (rtrim(substr($raw, $off + self::E_PATH, 256), "\0") === $path) {
+                return self::parseEntry(substr($raw, $off, self::ENTRY_BODY_SIZE));
+            }
+        }
+        return null;
+    }
+
+    /**
      * 列出所有有效条目。
      *
      * @param bool $aliveOnly 只返回生产者进程仍存活的条目

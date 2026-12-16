@@ -47,6 +47,14 @@ class StreamRegistryControl
      */
     private static array $arenas = [];
 
+    /** 共享内存流目录：control 在发布/注销时登记/删除，消费进程据此读取布局。 */
+    private static ?ShmStreamDirectory $shmDirectory = null;
+
+    private static function shmDirectory(): ?ShmStreamDirectory
+    {
+        return self::$shmDirectory ??= ShmStreamDirectory::open(true);
+    }
+
     private static function slotsPerArena(): int
     {
         // arena 是唯一支持的共享内存布局，不提供关闭开关；
@@ -55,18 +63,21 @@ class StreamRegistryControl
     }
 
     /**
-     * 单个 slot 的字节数，与 SharedMemoryFrameBus 构造函数布局一致。
-     * control 下发给生产/消费双方，保证同一路流用同一个 slotSize 计算
-     * slotOffset；否则 slotIndex>0 的流会因各进程布局参数不同读到错误位置。
+     * 单槽完整布局（control 下发给生产者）。返回 frameSlots/gopKb/slotSize，
+     * 保证各进程用同一组值建段，不再从本地配置推导。
      */
-    private static function slotSize(): int
+    private static function shmLayout(): array
     {
         $frameSlots = \MediaServer\ServerConfig::$shmFrameSlots > 0
             ? \MediaServer\ServerConfig::$shmFrameSlots : 200;
         $gopKb = \MediaServer\ServerConfig::$shmDataKb > 0
             ? \MediaServer\ServerConfig::$shmDataKb : 2048;
         $gopBlocks = (int)ceil($gopKb * 1024 / 4096);
-        return 4096 + 4 * 65536 + $frameSlots * 40 + $gopBlocks * 4096;
+        return [
+            'frameSlots' => $frameSlots,
+            'gopKb' => $gopKb,
+            'slotSize' => 4096 + 4 * 65536 + $frameSlots * 40 + $gopBlocks * 4096,
+        ];
     }
 
     /**
@@ -312,9 +323,24 @@ class StreamRegistryControl
                 }
                 // slotSize 由 control 统一计算下发，所有进程据此算 slotOffset，
                 // 不再依赖各进程本地构造参数推导（消费端硬编码 0/0 会算错 slot>0 的偏移）。
-                $shm['slotSize'] = self::slotSize();
+                // 单槽布局由 control 统一计算下发：生产者据此建段，
+                // 消费进程从 ShmStreamDirectory 读取同一份布局。
+                $shmLayout = self::shmLayout();
+                $shm['frameSlots'] = $shmLayout['frameSlots'];
+                $shm['gopKb'] = $shmLayout['gopKb'];
+                $shm['slotSize'] = $shmLayout['slotSize'];
                 $role = (string)($msg['role'] ?? 'ingest');
                 self::$streams[$path] = ['pid' => $pid, 'ts' => microtime(true), 'shm' => $shm, 'role' => $role];
+                // 登记到共享内存目录：消费进程从此处读取权威布局。
+                self::shmDirectory()?->register(
+                    $path,
+                    (int)$shm['arena'],
+                    (int)$shm['slot'],
+                    (int)$shm['frameSlots'],
+                    (int)ceil((int)$shm['gopKb'] * 1024 / 4096),
+                    (int)($shm['slotsPerArena'] ?? self::slotsPerArena()),
+                    (int)$shm['slotSize']
+                );
                 self::$conns[$connId]['pid'] = $pid;
                 self::$conns[$connId]['paths'][$path] = $path;
                 self::$dirty = true;
@@ -1039,6 +1065,7 @@ class StreamRegistryControl
         if (!isset(self::$streams[$path])) return;
         $shm = self::$streams[$path]['shm'];
         unset(self::$streams[$path]);
+        self::shmDirectory()?->unregister($path);
         self::freeSlot($shm);
         self::$dirty = true;
         self::pushToSubscribers(['op' => 'notify.unpublish', 'path' => $path]);
