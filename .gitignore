@@ -15,6 +15,7 @@ composer.lock
 
 # E2E 测试产物
 /tests/tmp/
+/tests/e2e/tmp/
 
 # 演示项目的依赖包
 /tests/gopro-telemetry-demo/node_modules/

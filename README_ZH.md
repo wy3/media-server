@@ -316,19 +316,22 @@ php tests/smoke.php
 
 覆盖自动加载、MP4 box 字节结构、RTMP 握手回显、AVC SPS 解析、录像路径归一与 SQLite 索引读写，以及 HTTP chunked 流式解析（跨包 chunk、终止块后的 pipelined 字节、chunk 大小溢出、连接关闭清理）。
 
-**推拉流 E2E 验证**（需服务器已启动，且 `ffmpeg` / `ffprobe` 可用）：
+**E2E 测试**（WSL/Linux，依赖 ffmpeg / ffprobe；每组自包含进程与端口，互不干扰）：
 
 ```bash
-# HTTP-FLV chunked 推流 + HTTP-FLV 播放
-ffmpeg -re -f lavfi -i testsrc=size=320x180:rate=15 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -f flv \
-  http://127.0.0.1:18081/live/test.flv
-curl -N http://127.0.0.1:18080/live/test.flv
-
-# RTMP 推流 + RTMP 播放
-ffmpeg -re -f lavfi -i testsrc=size=320x180:rate=15 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -f flv \
-  rtmp://127.0.0.1:1935/live/test2
-ffprobe rtmp://127.0.0.1:1936/live/test2
+php tests/e2e/run.php              # 运行全部组
+php tests/e2e/run.php push pull    # 只运行指定组
 ```
+
+| 组 | 覆盖 |
+|---|---|
+| `push` | RTMP / HTTP-FLV / WS-FLV 推流 × H.264 / H.265：注册表登记、ingest 序列头解析 |
+| `pull` | RTMP / HTTP-FLV / WS-FLV 拉流 × H.264 / H.265：ffmpeg/curl/WS 客户端拉流，ffprobe 校验轨道，ffmpeg 全量解码 |
+| `admin` | 管理后台：登录鉴权（401/200/token）、流列表、统计、踢出推流 |
+| `record` | 录像进程：按流开关、多 worker 单 owner、故障重派 epoch、playback 回放 |
+| `cover` | 截图进程：H.264/H.265 推流自动截图、手动刷新、封面索引 |
+
+每组用例流程：启动所需进程（control/ingest/play/record/cover）→ ffmpeg 推流 → 拉流或查询 → ffprobe/ffmpeg 校验 → 清理进程。H.265 推流走 legacy codecId=12（ffmpeg 6.x 的 `-flvflags enhanced_rtmp` 不可用，服务端对 legacy 与 Enhanced 均按 HEVC 解析）。
 
 **回放 E2E 测试** （需服务器已启动，且 `ffmpeg` / `ffprobe` 可用）：
 
