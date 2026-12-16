@@ -26,17 +26,9 @@ if (PHP_OS_FAMILY !== "Linux") {
 
 e2e_init_work();
 
-// ── 启动服务：control + ingest + admin ──
+// ── 启动服务：一次性拉起全套 ──
 echo "== 启动服务 ==\n";
-e2e_start_proc("control", ["control", (string)E2E_CONTROL_PORT, "127.0.0.1"], [
-    "MP_REGISTRY_DB" => E2E_RECORD_DIR . "/registry.db",
-]);
-e2e_start_proc("ingest", [
-    "ingest", (string)E2E_RTMP_PUSH_PORT, (string)E2E_HTTP_PUSH_PORT, "127.0.0.1:" . E2E_CONTROL_PORT, "127.0.0.1", "127.0.0.1",
-]);
-e2e_start_proc("admin", [
-    "admin", (string)E2E_ADMIN_PORT, E2E_RECORD_DIR, "127.0.0.1:" . E2E_CONTROL_PORT, "127.0.0.1",
-]);
+e2e_start_all();
 
 /**
  * admin HTTP API 请求（GET query 形态）。

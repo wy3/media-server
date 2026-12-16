@@ -118,22 +118,86 @@ function e2e_stop_proc(string $name): void
 }
 
 /**
- * 停止全部测试进程（组结束时调用；shutdown 兜底）。
+ * 一次性启动全套服务（php start.php start -d）。
+ *
+ * 所有 Worker 由同一个 Workerman master 管理，日志汇总到 server.log；
+ * 停止时用 start.php stop，由 Workerman 原生清理所有子进程，避免逐个
+ * worker.php start 造成的孤儿进程 / 端口残留 / shm 命名空间污染。
+ *
+ * @param array $env 额外环境变量（端口/路径/录制开关等）
+ */
+function e2e_start_all(array $env = []): void
+{
+    // e2e 全套服务共用的环境：测试端口 + 独立 shm 命名空间 + 独立数据目录
+    $vars = array_merge(getenv(), [
+        'MP_REGISTRY_HOST' => '127.0.0.1',
+        'MP_REGISTRY_PORT' => (string)E2E_CONTROL_PORT,
+        'MP_REGISTRY_CLIENT_ADDR' => '127.0.0.1:' . E2E_CONTROL_PORT,
+        'MP_REGISTRY_DB' => E2E_RECORD_DIR . '/registry.db',
+        'MP_INGEST_RTMP_HOST' => '127.0.0.1',
+        'MP_INGEST_RTMP_PORT' => (string)E2E_RTMP_PUSH_PORT,
+        'MP_INGEST_HTTP_HOST' => '127.0.0.1',
+        'MP_INGEST_HTTP_PORT' => (string)E2E_HTTP_PUSH_PORT,
+        'MP_PLAY_HOST' => '127.0.0.1',
+        'MP_PLAY_RTMP_HOST' => '127.0.0.1',
+        'MP_PLAY_RTMP_PORT' => (string)E2E_RTMP_PULL_PORT,
+        'MP_PLAY_HTTP_HOST' => '127.0.0.1',
+        'MP_PLAY_HTTP_PORT' => (string)E2E_HTTP_PULL_PORT,
+        'MP_ADMIN_HOST' => '127.0.0.1',
+        'MP_ADMIN_HTTP_HOST' => '127.0.0.1',
+        'MP_ADMIN_HTTP_PORT' => (string)E2E_ADMIN_PORT,
+        'MP_PLAYBACK_HTTP_HOST' => '127.0.0.1',
+        'MP_PLAYBACK_HTTP_PORT' => (string)E2E_PLAYBACK_PORT,
+        'MP_PID_FILE' => E2E_LOG_DIR . '/server.pid',
+        'MP_STDOUT_FILE' => E2E_LOG_DIR . '/server.log',
+        'MP_RECORD_PATH' => E2E_RECORD_DIR,
+        'MP_COVER_PATH' => E2E_ROOT . '/public/covers',
+        'MP_SHM_KEY_PREFIX' => 'e2e_',
+    ], $env);
+    $log = E2E_LOG_DIR . '/server.start.log';
+    $cmd = PHP_BINARY . ' ' . escapeshellarg(E2E_ROOT . '/start.php') . ' start -d';
+    $desc = [1 => ['file', $log, 'w'], 2 => ['file', $log, 'a']];
+    $proc = proc_open($cmd, $desc, $pipes, null, $vars);
+    if (!is_resource($proc)) {
+        e2e_fail('start all failed');
+    }
+    proc_close($proc);
+    $GLOBALS['e2e_start_all'] = true;
+}
+
+/**
+ * 停止全套服务（php start.php stop）。
  */
 function e2e_stop_all(): void
 {
+    if (!empty($GLOBALS['e2e_start_all'])) {
+        $vars = array_merge(getenv(), [
+            'MP_PID_FILE' => E2E_LOG_DIR . '/server.pid',
+            'MP_SHM_KEY_PREFIX' => 'e2e_',
+        ]);
+        $cmd = PHP_BINARY . ' ' . escapeshellarg(E2E_ROOT . '/start.php') . ' stop';
+        $log = E2E_LOG_DIR . '/server.start.log';
+        $desc = [1 => ['file', $log, 'a'], 2 => ['file', $log, 'a']];
+        $proc = proc_open($cmd, $desc, $pipes, null, $vars);
+        if (is_resource($proc)) proc_close($proc);
+        $GLOBALS['e2e_start_all'] = false;
+    }
     foreach (array_keys($GLOBALS["e2e_procs"]) as $name) {
         e2e_stop_proc($name);
     }
 }
 
 /**
- * 读取进程日志。
+ * 读取进程日志。统一启动模式下所有角色从同一份 server.log 读取。
  *
- * @param string $name 进程标识
+ * @param string $name 进程标识（统一模式下忽略）
  */
 function e2e_log(string $name): string
 {
+    if (!empty($GLOBALS['e2e_start_all'])) {
+        $file = E2E_LOG_DIR . '/server.log';
+        return is_file($file) ? (string)file_get_contents($file) : '';
+    }
     $file = E2E_LOG_DIR . "/" . $name . ".log";
     return is_file($file) ? (string)file_get_contents($file) : "";
 }
@@ -192,6 +256,9 @@ register_shutdown_function("e2e_shutdown");
  */
 function e2e_init_work(): void
 {
+    // 隔离 shm 命名空间：e2e 与开发实例共用硬编码 key 会互相污染 seq/槽位布局，
+    // 用独立前缀让测试进程使用专属 shm 段（生产环境不设置，行为不变）。
+    putenv('MP_SHM_KEY_PREFIX=e2e_');
     @mkdir(E2E_WORK, 0777, true);
     @mkdir(E2E_LOG_DIR, 0777, true);
     @mkdir(E2E_RECORD_DIR, 0777, true);

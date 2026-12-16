@@ -52,25 +52,15 @@ if (!is_resource($originProc)) {
 }
 $GLOBALS["e2e_procs"]["origin"] = $originProc;
 
-// ── 启动服务：control + relay + play ──
+// ── 启动服务：一次性拉起全套 ──
 echo "== 启动服务 ==\n";
-e2e_start_proc("control", ["control", (string)E2E_CONTROL_PORT, "127.0.0.1"], [
-    "MP_REGISTRY_DB" => E2E_RECORD_DIR . "/registry.db",
-]);
-e2e_start_proc("relay", ["relay", "127.0.0.1:" . E2E_CONTROL_PORT]);
-e2e_start_proc("play", [
-    "play", (string)E2E_RTMP_PULL_PORT, (string)E2E_HTTP_PULL_PORT, "127.0.0.1:" . E2E_CONTROL_PORT, "127.0.0.1", "127.0.0.1",
-]);
+e2e_start_all();
 
 try {
     e2e_wait_port(E2E_ORIGIN_PORT);
     e2e_wait_port(E2E_CONTROL_PORT);
     e2e_wait_port(E2E_RTMP_PULL_PORT);
     e2e_wait_port(E2E_HTTP_PULL_PORT);
-    e2e_wait_until(function () {
-        return str_contains(e2e_log("relay"), "Start success");
-    }, 15, "relay worker not started");
-    sleep(2);
     echo "  services ready\n";
 
     $sourceId = "e2e_relay_src";

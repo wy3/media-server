@@ -114,29 +114,14 @@ function playback(string $path, int $start, int $end, string $out): array
     return [$status, strlen((string)$data)];
 }
 
-// ── 启动服务 ──
+// ── 启动服务：一次性拉起全套（record 用例需要 2 个 worker） ──
 echo "== 启动服务 ==\n";
-e2e_start_proc("control", ["control", (string)E2E_CONTROL_PORT, "127.0.0.1"], [
-    "MP_REGISTRY_DB" => E2E_RECORD_DIR . "/registry.db",
-]);
-e2e_start_proc("ingest", [
-    "ingest", (string)E2E_RTMP_PUSH_PORT, (string)E2E_HTTP_PUSH_PORT, "127.0.0.1:" . E2E_CONTROL_PORT, "127.0.0.1", "127.0.0.1",
-]);
-e2e_start_proc("record1", ["record", E2E_RECORD_DIR, "127.0.0.1:" . E2E_CONTROL_PORT, "1"]);
-e2e_start_proc("record2", ["record", E2E_RECORD_DIR, "127.0.0.1:" . E2E_CONTROL_PORT, "2"]);
-e2e_start_proc("playback", ["playback", (string)E2E_PLAYBACK_PORT, "127.0.0.1", E2E_RECORD_DIR]);
+e2e_start_all(['MP_RECORD_COUNT' => '2']);
 
 try {
     e2e_wait_port(E2E_CONTROL_PORT);
     e2e_wait_port(E2E_RTMP_PUSH_PORT);
     e2e_wait_port(E2E_PLAYBACK_PORT);
-    e2e_wait_until(function () {
-        return str_contains(e2e_log("record1"), "Start success") && str_contains(e2e_log("record2"), "Start success");
-    }, 15, "record workers not started");
-    // 等 worker 完成 record.register
-    e2e_wait_until(function () {
-        return str_contains(e2e_log("record1"), "handshake ok") && str_contains(e2e_log("record2"), "handshake ok");
-    }, 10, "record workers not registered");
     echo "  services ready\n";
 
     // ── 用例 1：开关关闭 → 不录像 ──
@@ -170,9 +155,8 @@ try {
     e2e_push($p3, ["codec" => "h264", "video" => true, "audio" => false, "duration" => 5], E2E_RTMP_PUSH_PORT, "rtmp");
     $segs = wait_segments($p3, 1);
     e2e_check("仅一份分段文件", count($segs) === 1, "segments=" . count($segs));
-    $t1 = e2e_log("record1");
-    $t2 = e2e_log("record2");
-    $owners = (str_contains($t1, "task accepted $p3@") ? 1 : 0) + (str_contains($t2, "task accepted $p3@") ? 1 : 0);
+    // 统一日志模式：统计 task accepted 出现次数，只有唯一 owner 接受任务
+    $owners = substr_count(e2e_log("record"), "task accepted $p3@");
     e2e_check("只有一个 worker 接受任务", $owners === 1, "owners=" . $owners);
 
     // ── 用例 4：故障重派 ──
@@ -185,14 +169,13 @@ try {
     if (!is_resource($p4proc)) e2e_fail("ffmpeg4 start failed");
     try {
         e2e_wait_until(function () use ($p4) {
-            return str_contains(e2e_log("record1"), "task accepted $p4@") || str_contains(e2e_log("record2"), "task accepted $p4@");
+            return str_contains(e2e_log("record"), "task accepted $p4@");
         }, 12, "no worker accepted failover task");
-        $owner = str_contains(e2e_log("record1"), "task accepted $p4@") ? "record1" : "record2";
-        echo "  owner={$owner}\n";
         $taskId = null;
-        if (preg_match("#task accepted (" . preg_quote($p4, "#") . "@\S+) epoch=1#", e2e_log($owner), $m)) {
+        if (preg_match("#task accepted (" . preg_quote($p4, "#") . "@\S+) epoch=1#", e2e_log("record"), $m)) {
             $taskId = $m[1];
         }
+        echo "  owner taskId={$taskId}\n";
         if ($taskId === null) e2e_fail("cannot find failover taskId");
         // record.task.failed 是 fire-and-forget（mid=0），不等回复
         $s = @fsockopen("127.0.0.1", E2E_CONTROL_PORT, $e, $es, 2);
@@ -203,7 +186,7 @@ try {
         usleep(100000);
         fclose($s);
         e2e_wait_until(function () use ($p4) {
-            $t = e2e_log("record1") . e2e_log("record2");
+            $t = e2e_log("record");
             return str_contains($t, "task accepted $p4@") && str_contains($t, "epoch=2");
         }, 20, "task not reassigned with epoch=2");
         e2e_check("故障后重派 epoch=2", true);

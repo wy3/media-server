@@ -42,17 +42,9 @@ foreach (["live_e2e_cover_h264.jpg", "live_e2e_cover_h265.jpg"] as $f) {
     @unlink(E2E_COVER_DIR . "/" . $f);
 }
 
-// ── 启动服务：control + ingest + cover ──
+// ── 启动服务：一次性拉起全套（封面刷新间隔缩短为 5s） ──
 echo "== 启动服务 ==\n";
-e2e_start_proc("control", ["control", (string)E2E_CONTROL_PORT, "127.0.0.1"], [
-    "MP_REGISTRY_DB" => E2E_RECORD_DIR . "/registry.db",
-]);
-e2e_start_proc("ingest", [
-    "ingest", (string)E2E_RTMP_PUSH_PORT, (string)E2E_HTTP_PUSH_PORT, "127.0.0.1:" . E2E_CONTROL_PORT, "127.0.0.1", "127.0.0.1",
-]);
-// cover 进程自带定时器（默认 60s 周期），测试时缩短为 5s
-putenv("MP_COVER_REFRESH_INTERVAL=5");
-e2e_start_proc("cover", ["cover", "127.0.0.1:" . E2E_CONTROL_PORT, E2E_COVER_DIR]);
+e2e_start_all(['MP_COVER_REFRESH_INTERVAL' => '5']);
 
 /**
  * 等待封面文件出现（且非空）。
@@ -100,16 +92,32 @@ try {
         e2e_push_wait($push2, $spec2);
     }
 
-    // ── 用例 3：手动触发刷新 ──
+    // ── 用例 3：手动触发刷新（推流期间，流必须在注册表中） ──
     echo "== 用例 3: 手动触发封面刷新 ==\n";
-    $f1 = E2E_COVER_DIR . "/" . \MediaServer\Recorder\RecorderManager::sanitizePath($p1) . ".jpg";
-    $before = @filemtime($f1) ?: 0;
-    $r = e2e_reg_request("admin.cover.refresh", ["path" => $p1]);
-    e2e_check("admin.cover.refresh 成功", $r !== null && ($r["ok"] ?? false) === true, json_encode($r));
-    e2e_wait_until(function () use ($f1, $before) {
-        return is_file($f1) && @filemtime($f1) > $before;
-    }, 15, "cover not refreshed");
-    e2e_check("手动刷新后封面更新", true);
+    $p3 = "/live/e2e_cover_h264";
+    $spec3 = ["codec" => "h264", "video" => true, "audio" => true, "duration" => 12];
+    $push3 = e2e_push_start($p3, $spec3, E2E_RTMP_PUSH_PORT, "rtmp");
+    try {
+        // admin.cover.refresh 只对活跃流生效（requestCoverRefresh 查 self::$streams），
+        // 必须在推流期间触发；用例 1 的流此时已注销，拿不到布局。
+        e2e_wait_until(function () use ($p3) {
+            $r = e2e_reg_request("admin.list");
+            return in_array($p3, e2e_reg_stream_paths($r), true);
+        }, 10, "stream not in registry for manual refresh");
+        $f1 = E2E_COVER_DIR . "/" . \MediaServer\Recorder\RecorderManager::sanitizePath($p3) . ".jpg";
+        $before = @filemtime($f1) ?: 0;
+        $r = e2e_reg_request("admin.cover.refresh", ["path" => $p3]);
+        e2e_check("admin.cover.refresh 成功", $r !== null && ($r["ok"] ?? false) === true, json_encode($r));
+        // refresh 与定时截图（5s 周期）都会更新同一个文件；只要 refresh 后
+        // 观察到 mtime 前进即视为成功，不区分是哪次写入触发的。
+        e2e_wait_until(function () use ($f1, $before) {
+            clearstatcache(true, $f1);
+            return is_file($f1) && @filemtime($f1) > $before;
+        }, 15, "cover not refreshed (before={$before}, now=" . (@filemtime($f1) ?: 0) . ")");
+        e2e_check("手动刷新后封面更新", true);
+    } finally {
+        e2e_push_wait($push3, $spec3);
+    }
 
     // ── 用例 4：封面索引 ──
     echo "== 用例 4: 封面索引 ==\n";

@@ -26,14 +26,9 @@ if (PHP_OS_FAMILY !== "Linux") {
 
 e2e_init_work();
 
-// ── 启动服务：control + ingest ──
+// ── 启动服务：一次性拉起全套（start.php 统一管理进程生命周期） ──
 echo "== 启动服务 ==\n";
-e2e_start_proc("control", ["control", (string)E2E_CONTROL_PORT, "127.0.0.1"], [
-    "MP_REGISTRY_DB" => E2E_RECORD_DIR . "/registry.db",
-]);
-e2e_start_proc("ingest", [
-    "ingest", (string)E2E_RTMP_PUSH_PORT, (string)E2E_HTTP_PUSH_PORT, "127.0.0.1:" . E2E_CONTROL_PORT, "127.0.0.1", "127.0.0.1",
-]);
+e2e_start_all();
 try {
     e2e_wait_port(E2E_CONTROL_PORT);
     e2e_wait_port(E2E_RTMP_PUSH_PORT);
@@ -69,7 +64,14 @@ try {
             e2e_check("注册表出现 {$path}", true);
 
             $log = e2e_log("ingest");
-            e2e_check("ingest 记录流创建", str_contains($log, "stream " . $path . " created") || str_contains($log, "publisher " . $path), "log missing stream created");
+            if ($case["mode"] === "rtmp") {
+                // RTMP 推流走 RtmpInvokeHandlerTrait::onPublish，日志是 [rtmp publish] + streamName
+                // streamName 不含 app 前缀（app=live 单独记录）
+                $name = basename($path);
+                e2e_check("ingest 记录流创建", str_contains($log, '[rtmp publish]') && str_contains($log, '"streamName":"' . $name . '"'), "log missing rtmp publish for $path");
+            } else {
+                e2e_check("ingest 记录流创建", str_contains($log, "stream " . $path . " created") || str_contains($log, "publisher " . $path), "log missing stream created");
+            }
 
             // 序列头日志：仅 FlvPublisherStream（HTTP-FLV / WS-FLV）记录；按路径匹配避免命中历史用例
             if ($case["mode"] !== "rtmp") {
