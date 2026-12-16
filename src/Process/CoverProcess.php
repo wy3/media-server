@@ -121,6 +121,7 @@ final class CoverProcess
                 $entry['arena'],
                 $entry['slot'],
                 $entry['slotsPerArena'],
+                $entry['slotSize'],
                 null
             );
         }
@@ -156,6 +157,7 @@ final class CoverProcess
             (int)$shm['arena'],
             (int)$shm['slot'],
             isset($shm['slotsPerArena']) ? max(1, (int)$shm['slotsPerArena']) : 0,
+            isset($shm['slotSize']) ? (int)$shm['slotSize'] : 0,
             $client
         );
     }
@@ -174,6 +176,7 @@ final class CoverProcess
         int $arena,
         int $slot,
         int $slotsPerArena,
+        int $slotSize,
         ?StreamRegistryClient $client
     ): void {
         try {
@@ -181,7 +184,8 @@ final class CoverProcess
                 $path, 0, 0, false,
                 $arena,
                 $slot,
-                $slotsPerArena
+                $slotsPerArena,
+                $slotSize
             );
             // 一次读完整段头 364B：同时完成「归属校验 + 发布进度 + 编码类型判定」。
             // 若先 validate() 再 seqState() 会读两次（264B + 92B），

@@ -132,7 +132,8 @@ class SharedMemoryFrameBusPublisher implements FrameBusInterface
             $path, $this->frameSlots, $this->dataKb, true,
             (int)$layout['arena'],
             (int)$layout['slot'],
-            isset($layout['slotsPerArena']) ? max(1, (int)$layout['slotsPerArena']) : 0
+            isset($layout['slotsPerArena']) ? max(1, (int)$layout['slotsPerArena']) : 0,
+            isset($layout['slotSize']) ? (int)$layout['slotSize'] : 0
         );
         $this->directory ??= ShmStreamDirectory::open(true);
         $this->directory?->register(

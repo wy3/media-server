@@ -66,9 +66,9 @@ final class ServerConfig
     /** 每段槽数（MP_SHM_SLOTS_PER_ARENA，只调容量，不能关闭） */
     public static int $shmSlotsPerArena = 64;
     /** 帧索引槽数（MP_SHM_FRAMESLOTS，0 = 用默认 200） */
-    public static int $shmFrameSlots = 0;
+    public static int $shmFrameSlots = 600;
     /** GOP 环容量 KB（MP_SHM_DATAKB，0 = 用默认 2048） */
-    public static int $shmDataKb = 0;
+    public static int $shmDataKb = 8192;
 
     /**
      * 用环境变量覆盖配置（压测 / 容器场景）。

@@ -416,8 +416,8 @@ final class HlsSource extends EventEmitter
             }
             foreach ($state['frames'] as $item) {
                 if ($hasReorder) {
-                    // B 帧流：帧已带 DTS 时间戳（FLV Tag 时间戳 = DTS），按解码顺序直接喂。
-                    $this->publisher->feedFrame($item['frame']);
+                    // B 帧流：按 DTS（解码顺序）匀速发，DTS 单调递增，enqueue 顺序追加不重排。
+                    RelayPacer::instance()->enqueue($this->sourceId, $item['frame'], $item['dts']);
                 } else {
                     // 无 B 帧：DTS=PTS，交给 pacer 按 PTS 匀速发。
                     RelayPacer::instance()->enqueue($this->sourceId, $item['frame'], $item['pts']);

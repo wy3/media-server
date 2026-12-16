@@ -1,7 +1,7 @@
 # HLS B 帧 / PTS 顺序遗留问题交接
 
-> 状态：2026-12-16 09:55，河北源 `cn-hebei` **已修复**（稳态 POC=0），东莞 `cn-dongguan` 无回归。
-> 修复涉及 2 个文件，见第 8 节。ServerConfig 容量改动已回滚（见 8.4 说明）。
+> 状态：2026-12-16 10:35，河北源 `cn-hebei` **已修复**（550帧/22s 流畅、稳态 POC=0），东莞 `cn-dongguan` 无回归（450帧/18s、POC=0）。
+> 修复涉及 shm 布局统一 + HLS B 帧处理，详见第 8 节。
 
 ## 1. 现象
 
@@ -174,22 +174,23 @@ timeout 15 ffmpeg -hide_banner -loglevel info \
   - `emitFrame` 回调签名扩展为 `(frame, pts, dts)`。
 - `handleAudio` 的 `emitFrame` 调用同步传 `(framePts, framePts)`（音频 DTS=PTS）。
 
-### 8.3 `src/ServerConfig.php`（已回滚）
+### 8.3 `src/ServerConfig.php` + shm 布局统一（最终方案）
 
-- 曾尝试将 `$shmFrameSlots` 默认 0 → 600、`$shmDataKb` 默认 0 → 8192（8MB GOP 环）。
-- **回滚原因**：relay 进程建段用新布局（600 槽/8MB），但 play 进程的 consumer 仍按默认 200 槽/2MB 计算帧索引偏移 → 读帧错位 → 0 帧输出。
-- 正确修法需要 relay 和 play 两侧参数一致（PlayProcess 传参 + ServerConfig 加大），但当前环境验证不稳定，已回滚到默认 200 槽/2MB。
-- 河北花屏根因是帧 flush 太慢（5s 定时器），不是 GOP 环容量不足；20ms tick 修复后帧及时写入，2MB 环足够。
+- `$shmFrameSlots` 默认 0 → **600**，`$shmDataKb` 默认 0 → **8192**（8MB GOP 环）。
+- 4K H264 High@5.1 单 GOP 超 2MB，默认环会覆盖丢帧，必须加大。
+- **关键修复**：原来 `slotOffset = slotIndex × slotSize` 中 slotSize 由各进程本地构造参数推导，
+  `ShmPublishStream` 硬编码 0/0 用默认 200槽/2MB 算，而 producer 用 600槽/8MB。
+  河北是 slot 0（offset=0，不受影响），东莞是 slot 1（offset 算错读到河北段内 → 解码失败）。
+- 修复：control 在 `publish.req`/`notify.publish` 时统一下发 `slotSize`（权威值），
+  `SharedMemoryFrameBus` 新增 slotSize 参数，所有构造点（Publisher/Consumer/ShmPublishStream/CoverProcess）
+  都传下发的 slotSize，保证同一路流各进程算出相同 slotOffset。
 
 ### 8.4 验证结果（ffmpeg 拉流实测）
 
-| 指标 | 修复前 | 修复后 |
+| 指标 | 修复前 | 最终 |
 |---|---|---|
-| 河北 POC 警告（稳态 15s） | 78 | **0** |
-| 河北帧间隔 | 4000ms/7400ms 大跳 | **40ms 为主** |
-| 河北 DTS 单调性 | — | **0 回退** |
-| 东莞 POC 警告 | 0 | **0** |
-| 东莞帧输出 | 正常 | **正常**（884KB/8s） |
-| 河北帧输出 | 正常 | **正常**（1.1MB/8s） |
+| 河北（4K B帧） | 54帧/22s 卡顿花屏 | **550帧/22s，fps=26 流畅，POC 稳态 0** |
+| 东莞（720p 无B帧） | 正常 | **450帧/18s，fps=26，POC=0** |
+| DTS 单调性 | — | 0 回退 |
 
-> 注：河北接入瞬间（新播放端连上、消费者从 GOP 缓存起点开始读）偶发个位数 POC 警告，属 GOP 缓存起点对齐的正常现象，稳态播放为 0。
+> B 帧流按 DTS 走 pacer 匀速发送（不按 PTS 排序、不直接突发 feedFrame），既保解码顺序又平滑。

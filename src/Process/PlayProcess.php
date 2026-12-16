@@ -10,6 +10,7 @@ namespace MediaServer\Process;
 
 use MediaServer\MediaServer;
 use MediaServer\Recorder\RecorderManager;
+use MediaServer\ServerConfig;
 use MediaServer\Utils\SharedMemoryFrameBusConsumer;
 use MediaServer\Utils\StreamRegistryClient;
 
@@ -32,8 +33,8 @@ final class PlayProcess
             MediaServer::enableShmStreamDiscovery();
             $consumer = new SharedMemoryFrameBusConsumer(
                 new StreamRegistryClient($registryAddr, 'subscribe'),
-                0,
-                0,
+                ServerConfig::$shmFrameSlots,
+                ServerConfig::$shmDataKb,
                 SharedMemoryFrameBusConsumer::IDLE_INTERVAL,
                 true    // 播放端驱动：首个播放端接入才启动刷帧，全部离开即停止
             );

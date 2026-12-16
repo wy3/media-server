@@ -110,6 +110,7 @@ class SharedMemoryFrameBus
      * @param int $arenaIndex arena 段序号（必须 >=0）
      * @param int $slotIndex arena 内槽位序号（必须 >=0）
      * @param int $slotsPerArena 每段槽数（创建 arena 段时的段容量）
+     * @param int $slotSize 单槽字节数（control 下发的权威值；0=本地按 frameSlots/dataKb 推导）
      */
     public function __construct(
         private readonly string $path,
@@ -118,7 +119,8 @@ class SharedMemoryFrameBus
         bool $create = false,
         int $arenaIndex,
         int $slotIndex,
-        int $slotsPerArena = 0
+        int $slotsPerArena = 0,
+        int $slotSize = 0
     ) {
         if (!extension_loaded('shmop')) {
             throw new \RuntimeException('SharedMemoryFrameBus requires ext-shmop');
@@ -130,10 +132,13 @@ class SharedMemoryFrameBus
         $this->gopBlocks = $dataKb > 0 ? (int)ceil($dataKb * 1024 / self::GOP_BLOCK) : 512;
 
         // 单 slot 布局：段头(4KB) + 4×64KB 序列头 + 帧索引(frameSlots×40) + GOP 环(gopBlocks×4KB)
-        $slotSize = self::HEADER_SIZE
-            + 4 * self::SEQ_SLOT_SIZE
-            + $this->frameSlots * self::FRAME_HEAD
-            + $this->gopBlocks * self::GOP_BLOCK;
+        // slotSize 优先用 control 下发的权威值；传入 0 时才本地推导（兼容旧调用方）。
+        if ($slotSize <= 0) {
+            $slotSize = self::HEADER_SIZE
+                + 4 * self::SEQ_SLOT_SIZE
+                + $this->frameSlots * self::FRAME_HEAD
+                + $this->gopBlocks * self::GOP_BLOCK;
+        }
 
         // 一路流占 arena 段内一个 slot（key 共享、偏移平移）。
         // 缺少 arena 布局属配置/协议错误，直接抛错暴露，不做静默降级。

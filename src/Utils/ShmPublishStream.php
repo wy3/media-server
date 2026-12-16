@@ -55,7 +55,8 @@ final class ShmPublishStream implements PublishStreamInterface
             $path, 0, 0, false,
             (int)$shmLayout['arena'],
             (int)$shmLayout['slot'],
-            isset($shmLayout['slotsPerArena']) ? max(1, (int)$shmLayout['slotsPerArena']) : 0
+            isset($shmLayout['slotsPerArena']) ? max(1, (int)$shmLayout['slotsPerArena']) : 0,
+            isset($shmLayout['slotSize']) ? (int)$shmLayout['slotSize'] : 0
         );
     }
 

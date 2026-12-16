@@ -55,6 +55,21 @@ class StreamRegistryControl
     }
 
     /**
+     * 单个 slot 的字节数，与 SharedMemoryFrameBus 构造函数布局一致。
+     * control 下发给生产/消费双方，保证同一路流用同一个 slotSize 计算
+     * slotOffset；否则 slotIndex>0 的流会因各进程布局参数不同读到错误位置。
+     */
+    private static function slotSize(): int
+    {
+        $frameSlots = \MediaServer\ServerConfig::$shmFrameSlots > 0
+            ? \MediaServer\ServerConfig::$shmFrameSlots : 200;
+        $gopKb = \MediaServer\ServerConfig::$shmDataKb > 0
+            ? \MediaServer\ServerConfig::$shmDataKb : 2048;
+        $gopBlocks = (int)ceil($gopKb * 1024 / 4096);
+        return 4096 + 4 * 65536 + $frameSlots * 40 + $gopBlocks * 4096;
+    }
+
+    /**
      * 从 arena 池分配一个槽位。
      *
      * 分配策略：优先复用同段内已释放的槽（减少段数），否则在末段追加，
@@ -295,6 +310,9 @@ class StreamRegistryControl
                     $shm['slotsPerArena'] = self::slotsPerArena();
                     self::$arenas[$loc['arena']]['slots'][$loc['slot']] = $path;
                 }
+                // slotSize 由 control 统一计算下发，所有进程据此算 slotOffset，
+                // 不再依赖各进程本地构造参数推导（消费端硬编码 0/0 会算错 slot>0 的偏移）。
+                $shm['slotSize'] = self::slotSize();
                 $role = (string)($msg['role'] ?? 'ingest');
                 self::$streams[$path] = ['pid' => $pid, 'ts' => microtime(true), 'shm' => $shm, 'role' => $role];
                 self::$conns[$connId]['pid'] = $pid;
