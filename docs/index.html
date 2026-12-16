@@ -253,7 +253,15 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 4v5"/></svg>
           </span>
           <h3>Built-in admin console</h3>
-          <p>Dashboard, live bitrate, detailed stream information, recording replay and settings, with token auth and a Chinese/English switch.</p>
+          <p>Dashboard, live bitrate, detailed stream information, recording replay, remote pull configs and settings, with token auth and a Chinese/English switch. Cover thumbnails open an enlarged view and refresh automatically.</p>
+        </article>
+
+        <article class="card reveal">
+          <span class="card-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 12a8 8 0 0 1 8-8M20 12a8 8 0 0 1-8 8"/><path d="M12 4 8 8m4-4 4 4M12 20l4-4m-4 4-4-4"/></svg>
+          </span>
+          <h3>Remote source pull</h3>
+          <p>Relay workers pull HTTP-FLV, WS-FLV and HLS sources into local streams. The console manages configs, auto-start, proxies and runtime state; pulled streams reuse playback, recording and cover snapshots.</p>
         </article>
 
         <article class="card reveal">
@@ -307,6 +315,9 @@
           <rect class="arch-node arch-control" x="555" y="112" width="150" height="62" rx="12"/>
           <text class="arch-title" x="630" y="138">Admin</text>
 
+          <rect class="arch-node" x="370" y="264" width="100" height="38" rx="10"/><text class="arch-sub" x="420" y="288">relay #1</text>
+          <rect class="arch-node" x="495" y="264" width="100" height="38" rx="10"/><text class="arch-sub" x="545" y="288">relay #N</text>
+
           <rect class="arch-node arch-shm" x="400" y="196" width="290" height="74" rx="13"/>
           <text class="arch-title" x="545" y="224">Shared Memory FrameBus</text>
           <text class="arch-sub" x="545" y="244">ring buffer / GOP / grouped streams</text>
@@ -342,6 +353,7 @@
         <tr><td>ingest</td><td>1935 / 18081</td><td>RTMP, HTTP-FLV and WS-FLV ingest</td></tr>
         <tr><td>play</td><td>1936 / 18080</td><td>RTMP, HTTP-FLV and WS-FLV playback</td></tr>
         <tr><td>admin</td><td>18099</td><td>Admin console, management API and replay</td></tr>
+        <tr><td>relay</td><td>—</td><td>Remote source pull (HTTP-FLV / WS-FLV / HLS)</td></tr>
         <tr><td>record</td><td>—</td><td>Independent fMP4 recording</td></tr>
         <tr><td>cover</td><td>—</td><td>Server-side cover snapshots (FFI keyframe decode)</td></tr>
         <tr><td>playback</td><td>18082</td><td>Time-range replay pool</td></tr>
@@ -354,7 +366,7 @@
       <div class="cards reveal" style="margin-top:18px">
         <article class="card"><h3>Dependencies</h3><p>PHP 8.2+, ext-json, ext-shmop, workerman/workerman ^5.2, evenement/evenement ^3.0, apix/log ^1.2. Cover snapshots additionally need ext-ffi and the trimmed libav under vendor/ffmpeg/lib (Linux only; set MP_COVER_COUNT=0 to disable). ffmpeg / ffprobe are needed for push and E2E tests. The console has no Node build step.</p></article>
         <article class="card"><h3>Configuration</h3><p>Configure <code>ServerConfig</code> in <code>start.php</code>, or override it with MP_INGEST_COUNT, MP_PLAY_COUNT, MP_*_PORT, MP_REGISTRY_*, MP_SHM_* and MP_MEMORY_LIMIT environment variables.</p></article>
-        <article class="card"><h3>Console improvements</h3><p>Live bitrate and detailed stream information are now visible in the console. Stream details are cleaned up on close, play counts are per path, and live preview always uses the play port.</p></article>
+        <article class="card"><h3>Console improvements</h3><p>Live bitrate, detailed stream information and cover thumbnails are visible in the console. Cover thumbnails enlarge on click and refresh automatically; pull configs have a dedicated panel with Chinese/English status labels.</p></article>
         <article class="card"><h3>Runtime fixes</h3><p>getSettings and listRecordFiles are handled locally by admin; Worker::runAll is wired into the process entry; admin serves static files only, while play serves FLV only.</p></article>
       </div>
       <div class="callout reveal"><strong>Note:</strong> open the console at <code>http://127.0.0.1:18099/admin/</code>. Live preview is fetched from <code>http://127.0.0.1:18080</code>.</div>
@@ -374,6 +386,8 @@
         <div class="tabs" role="tablist" aria-label="Screenshots">
           <button class="tab is-active" role="tab" aria-selected="true" data-shot="dashboard">Dashboard</button>
           <button class="tab" role="tab" aria-selected="false" data-shot="live">Live streams</button>
+          <button class="tab" role="tab" aria-selected="false" data-shot="cover">Cover zoom</button>
+          <button class="tab" role="tab" aria-selected="false" data-shot="relay">Pull configs</button>
           <button class="tab" role="tab" aria-selected="false" data-shot="playback">Replay</button>
           <button class="tab" role="tab" aria-selected="false" data-shot="settings">Settings</button>
         </div>
@@ -498,6 +512,7 @@
         <li>Multi-worker deployment requires ext-shmop; shared-memory segments are shared by multiple streams</li>
         <li>Cover snapshots are Linux-only (ext-ffi + trimmed libav under vendor/ffmpeg/lib); set MP_COVER_COUNT=0 elsewhere</li>
         <li>H.265 push works with FFmpeg 6.x via legacy FLV codecId=12; Enhanced RTMP hvc1 needs FFmpeg 7.x</li>
+        <li>Remote source pull and time-range playback are experimental</li>
         <li>Only H.264 / H.265 video with AAC audio</li>
         <li>In-browser H.265 playback depends on OS-level HEVC decoding</li>
         <li>Change the default credentials and put the console behind proxy access control in production</li>

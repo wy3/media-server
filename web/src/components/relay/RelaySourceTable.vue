@@ -23,6 +23,17 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const statusFilter = ref('ALL')
+
+/**
+ * 拉流任务状态的可翻译文案。
+ *
+ * @param status 拉流任务状态
+ * @returns 当前语言下的状态文案
+ */
+function statusLabel(status: RelaySource['status']): string {
+  const key = `relay.status${status.charAt(0)}${status.slice(1).toLowerCase()}`
+  return t(key as 'relay.statusRunning')
+}
 const filtered = computed(() => {
   if (statusFilter.value === 'ALL') return props.sources
   return props.sources.filter((item) => item.status === statusFilter.value)
@@ -36,11 +47,11 @@ const filtered = computed(() => {
       <button class="btn" @click="emit('refresh')">{{ t('action.refresh') }}</button>
       <select v-model="statusFilter" class="lang-select" :aria-label="t('relay.status')">
         <option value="ALL">{{ t('relay.allStatus') }}</option>
-        <option value="RUNNING">RUNNING</option>
-        <option value="CONNECTING">CONNECTING</option>
-        <option value="RETRYING">RETRYING</option>
-        <option value="ERROR">ERROR</option>
-        <option value="STOPPED">STOPPED</option>
+        <option value="RUNNING">{{ statusLabel('RUNNING') }}</option>
+        <option value="CONNECTING">{{ statusLabel('CONNECTING') }}</option>
+        <option value="RETRYING">{{ statusLabel('RETRYING') }}</option>
+        <option value="ERROR">{{ statusLabel('ERROR') }}</option>
+        <option value="STOPPED">{{ statusLabel('STOPPED') }}</option>
       </select>
       <span class="muted">{{ t('count.streams', { count: filtered.length }) }}</span>
     </div>

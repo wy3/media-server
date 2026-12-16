@@ -1,11 +1,23 @@
 <script setup lang="ts">
+import { useI18n } from 'vue-i18n'
 import type { RelaySource } from '@/types'
 
 defineProps<{ status: RelaySource['status'] }>()
+const { t } = useI18n()
+
+/**
+ * 将内部状态码转为可翻译文案键。
+ *
+ * @param status 拉流任务状态
+ * @returns i18n 文案键
+ */
+function statusKey(status: RelaySource['status']): 'relay.statusRunning' {
+  return `relay.status${status.charAt(0)}${status.slice(1).toLowerCase()}` as 'relay.statusRunning'
+}
 </script>
 
 <template>
-  <span class="badge" :class="`status-${status.toLowerCase()}`">{{ status }}</span>
+  <span class="badge" :class="`status-${status.toLowerCase()}`">{{ t(statusKey(status)) }}</span>
 </template>
 
 <style scoped>

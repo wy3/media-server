@@ -52,9 +52,20 @@ Server-side cover snapshots for live streams, decoded without a browser:
 - Each cover worker shards by `crc32(path) % coverCount`, so one stream is always handled by exactly one process
 - Streams are discovered from a shared-memory directory, so cover refresh does not depend on the registry process being up
 - Refresh interval is configurable (`MP_COVER_REFRESH_INTERVAL`, default 60 s); `MP_COVER_COUNT` sets the worker count
-- Covers are served at `/covers/<name>.jpg`; the admin live table shows them with a manual refresh button
+- Covers are served at `/covers/<name>.jpg`
+- The admin live table uses a locally drawn image placeholder before a cover exists, instead of the browser's broken-image view
+- Thumbnails are re-requested at the cover generation interval (60 seconds by default), with a timestamp query parameter to bypass browser caches
+- Click a thumbnail or its placeholder to open an enlarged view; the large image also refreshes automatically and closes with `Esc` or a click outside
 - Supported codecs: H.264 and H.265 (HEVC). H.265 decoders buffer reordered frames, so the worker feeds several frames per capture
 
+### Remote source pull (experimental)
+
+The `relay` workers pull remote HTTP-FLV, WS-FLV or HLS addresses into local live streams:
+
+- Add, edit, start, stop and remove configs in the Pull configs panel, including protocol, local path, audio policy and global proxy settings
+- Local streams reuse playback, recording and cover snapshots; configs and runtime state are stored in SQLite
+- Configs can start automatically with the server; status, last error and last connection time are shown in the table
+- Set the worker count with `MP_RELAY_COUNT`
 ### Recording (experimental)
 
 - Real-time muxing of H.264/AAC and H.265/AAC into fragmented MP4 (`ftyp + moov + moof/mdat`)
@@ -79,7 +90,8 @@ Playback runs in a dedicated worker pool on port 18082 by default, separated fro
 
 - Served at `http://<host>:18099/admin/`
 - Token-based login (in-process token, default TTL 24 hours, invalidated on restart)
-- Panels: dashboard, live streams (bitrate and detailed stream info), recordings (with time-range playback), settings
+- Panels: dashboard, live streams (bitrate, stream details, cover zoom and automatic updates), recordings (with time-range playback), pull configs, settings
+- All fixed labels come from i18n resources, including pull task statuses, so language switching updates the interface immediately
 - Chinese / English UI, switchable from the top-right selector and remembered in browser localStorage
 
 ### E2E tests
@@ -112,9 +124,10 @@ All services run in multi-process mode. Listen addresses/ports and process count
 | Play HTTP-FLV / WS-FLV | `$playHttpHost` / `$playHttpPort` | `0.0.0.0:18080` |
 | Admin | `$adminHttpHost` / `$adminHttpPort` | `0.0.0.0:18099` |
 | Playback | `$playbackHttpHost` / `$playbackHttpPort` | `0.0.0.0:18082` |
+| Remote source pull | `MP_RELAY_COUNT` | `1` |
 | Registry | `$registryHost` / `$registryPort` | `0.0.0.0:18090` |
 
-Publish and playback have independent listeners. `$ingestCount` / `$playCount` / `$recordCount` / `$coverCount` / `$playbackCount` control worker counts; `MP_INGEST_*_PORT` / `MP_PLAY_*_PORT` / `MP_PLAYBACK_*_PORT` override the listen ports. Cover generation is toggled with `MP_COVER_COUNT` (set `0` to disable).
+Publish and playback have independent listeners. `$ingestCount` / `$playCount` / `$recordCount` / `$coverCount` / `$relayCount` / `$playbackCount` control worker counts; `MP_INGEST_*_PORT` / `MP_PLAY_*_PORT` / `MP_PLAYBACK_*_PORT` override the listen ports. Cover generation is toggled with `MP_COVER_COUNT` (set `0` to disable).
 
 Playback runs in a dedicated worker pool at `http://<host>:18082/playback/<app>/<stream>?start=<ms>&end=<ms>`; the admin process does not handle playback requests.
 
@@ -154,6 +167,10 @@ The console ships with Simplified Chinese and English. Use the language selector
 |---|---|
 | ![Playback](docs/screenshots/playback.png) | ![Settings](docs/screenshots/settings-en.png) |
 
+| Pull configs | Cover zoom |
+|---|---|
+| ![Pull configs](docs/screenshots/relay-en.png) | ![Cover zoom](docs/screenshots/cover-zoom-en.png) |
+
 Simplified Chinese UI:
 
 | 登录 | 仪表盘 |
@@ -163,6 +180,10 @@ Simplified Chinese UI:
 | 直播预览 | 录像列表 |
 |---|---|
 | ![直播预览](docs/screenshots/live-preview.png) | ![录像管理](docs/screenshots/record.png) |
+
+| 拉流配置 | 封面放大 |
+|---|---|
+| ![拉流配置](docs/screenshots/relay.png) | ![封面放大](docs/screenshots/cover-zoom.png) |
 
 ## Configuration
 
@@ -238,6 +259,11 @@ Every call except `login` requires a valid token, supplied via `X-Auth-Token`, `
 | `getSettings` | Current configuration (no secrets) | `[]` |
 | `adminRecordSet` | Set the recording switch for a stream | `[{path, enabled}]` |
 | `adminRecordList` | List all explicit recording switches | `[]` |
+| `listRelaySources` | List remote pull configs and runtime state | `[]` |
+| `saveRelaySource` | Add or update a pull config | `[{source}]` |
+| `removeRelaySource` | Remove a pull config | `[{id}]` |
+| `startRelaySource` / `stopRelaySource` | Start or stop a pull task | `[{id}]` |
+| `getProxyUrl` / `setProxyUrl` | Read or set the global HTTP proxy | `[]` / `[{proxyUrl}]` |
 | `listCovers` | Cover index (`path` → `{file, generatedAt, source}`) | `[]` |
 | `refreshCover` | Ask a cover worker to snapshot a stream immediately | `[{path}]` |
 
@@ -337,6 +363,22 @@ ffmpeg -re -f lavfi -i testsrc=size=320x180:rate=15 -c:v libx264 -preset ultrafa
 ffprobe rtmp://127.0.0.1:1936/live/test2
 ```
 
+**Grouped E2E tests** (WSL/Linux; `ffmpeg` / `ffprobe` required; each group uses isolated processes and ports):
+
+```bash
+php tests/e2e/run.php              # run all groups
+php tests/e2e/run.php push pull    # run selected groups
+```
+
+| Group | Coverage |
+|---|---|
+| `push` | RTMP / HTTP-FLV / WS-FLV publish × H.264 / H.265: registry and ingest sequence headers |
+| `pull` | RTMP / HTTP-FLV / WS-FLV playback × H.264 / H.265: ffmpeg/curl/WS clients, ffprobe track validation, full decode |
+| `admin` | Admin console: login (401/200/token), stream list, stats, kick |
+| `record` | Recording: per-stream switches, single owner across workers, epoch reassignment, playback |
+| `cover` | Cover snapshots: H.264/H.265 auto capture, manual refresh, cover index |
+| `relay` | Remote pull: HTTP-FLV / WS-FLV / HLS config, start/stop, local stream output |
+
 **Playback E2E tests** — requires a running server plus `ffmpeg` / `ffprobe`:
 
 ```bash
@@ -371,9 +413,10 @@ src/
 ├── Flv/          FLV publish/play streams
 ├── Http/         HTTP server (live, playback, admin, static routing)
 ├── MediaReader/  FLV tag parsing (AVC/AAC/HEVC packets)
-├── Process/      Per-role worker entry points (control/ingest/play/record/cover/admin/playback)
+├── Process/      Per-role worker entry points (control/ingest/play/record/cover/relay/admin/playback)
 ├── PushServer/   Publish/play stream interfaces
 ├── Recorder/     fMP4 muxer/recorder, playback slicer, MP4 parser, SQLite index
+├── RemoteSource/ Remote pull ingest (HTTP-FLV / WS-FLV / HLS) and config store
 ├── Rtmp/         RTMP protocol handling
 └── Utils/        Binary/HTTP/WS helpers, shared-memory frame bus and stream directory
 public/admin/     Admin console SPA (Vue 3 build output, static files)
@@ -391,7 +434,8 @@ record/           Recording output (git-ignored)
 - Only H.264 / H.265 (HEVC) + AAC streams are supported; other codecs may not work
 - Browser playback of H.265 depends on OS-level HEVC decoding: on Windows the "HEVC Video Extensions" package must be installed, macOS / iOS Safari support it natively, and Chrome / Edge use the system decoder. Without it the video silently renders black (no error), so pre-flight with `video.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"')`
 - H.265 push works with FFmpeg 6.x via legacy FLV codecId=12; FFmpeg 7.x is only needed for the Enhanced RTMP hvc1 variant
-- Multi-process deployment: control / ingest / play / record / cover / admin / playback run as separate single-purpose workers; add play workers to scale playback and ingest workers to scale publishing
+- Multi-process deployment: control / ingest / play / record / cover / relay / admin / playback run as separate single-purpose workers; add play workers to scale playback and ingest workers to scale publishing
+- Remote source pull and time-range playback are experimental; HLS pull depends on the stability of remote segments
 - Recording and time-range playback are experimental (task scheduling, per-stream switches, dedicated playback pool); they are not covered by the capacity benchmarks above, which run with recording disabled
 - Cover snapshots are Linux-only (FFI + libav); on other platforms set `MP_COVER_COUNT=0`. H.265 covers need several consecutive frames per capture because the decoder buffers reordered frames
 - The latency measurement method is only accurate to ±30 ms — it can detect order-of-magnitude degradation but not fine differences
