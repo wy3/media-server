@@ -19,6 +19,7 @@ use MediaServer\Process\ControlProcess;
 use MediaServer\Process\CoverProcess;
 use MediaServer\Process\IngestProcess;
 use MediaServer\Process\PlayProcess;
+use MediaServer\Process\RelayProcess;
 use MediaServer\ServerConfig;
 use Workerman\Worker;
 
@@ -30,15 +31,26 @@ if (extension_loaded('event')) {
 ServerConfig::loadFromEnv();
 
 // ── 基础配置 ──
+// 路径可通过环境变量覆盖（e2e 使用独立目录，避免污染生产 record/covers）
+$recordPath = getenv('MP_RECORD_PATH') ?: (__DIR__ . '/record');
+$coverPath = getenv('MP_COVER_PATH') ?: (__DIR__ . '/public/covers');
+$pidFile = getenv('MP_PID_FILE') ?: '';
+if ($pidFile !== '') {
+    Worker::$pidFile = $pidFile;
+}
+$stdoutFile = getenv('MP_STDOUT_FILE') ?: '';
+if ($stdoutFile !== '') {
+    Worker::$stdoutFile = $stdoutFile;
+}
 \MediaServer\Recorder\RecorderManager::$enabled = true;
-\MediaServer\Recorder\RecorderManager::$recordPath = __DIR__ . '/record';
+\MediaServer\Recorder\RecorderManager::$recordPath = $recordPath;
 \MediaServer\Recorder\RecorderManager::$fragmentDurationMs = 2000;
 \MediaServer\Recorder\RecorderManager::$segmentDurationMs = 60000;
 \MediaServer\Admin\AdminAuth::$username = 'admin';
 \MediaServer\Admin\AdminAuth::$password = 'admin123';
 \MediaServer\Http\HttpWMServer::$publicPath = __DIR__ . '/public';
 
-$dbFile = getenv('MP_REGISTRY_DB') ?: (__DIR__ . '/record/registry.db');
+$dbFile = getenv('MP_REGISTRY_DB') ?: ($recordPath . '/registry.db');
 
 // 声明所有 Worker（各 Process::run 只负责 new Worker + 绑定回调，不再 runAll）
 ControlProcess::run(ServerConfig::$registryPort, ServerConfig::$registryHost, $dbFile);
@@ -63,10 +75,16 @@ if (ServerConfig::$playCount > 0) {
     $playWorker->reusePort = true;
 }
 
+// relay：远端源拉流池（无监听端口）；稳定分片到各 worker
+if (ServerConfig::$relayCount > 0) {
+    $relayWorker = RelayProcess::run(ServerConfig::$registryClientAddr);
+    $relayWorker->count = ServerConfig::$relayCount;
+}
+
 // record：录像池（无监听端口）；由 control 指派任务
 if (ServerConfig::$recordCount > 0) {
     $recordWorker = \MediaServer\Process\RecordProcess::run(
-        __DIR__ . '/record',
+        $recordPath,
         ServerConfig::$registryClientAddr
     );
     $recordWorker->count = ServerConfig::$recordCount;
@@ -76,19 +94,19 @@ if (ServerConfig::$recordCount > 0) {
 if (ServerConfig::$coverCount > 0) {
     $coverWorker = CoverProcess::run(
         ServerConfig::$registryClientAddr,
-        __DIR__ . '/public/covers'
+        $coverPath
     );
     $coverWorker->count = ServerConfig::$coverCount;
 }
 
-AdminProcess::run(ServerConfig::$adminHttpPort, ServerConfig::$adminHttpHost, __DIR__ . '/record', ServerConfig::$registryClientAddr);
+AdminProcess::run(ServerConfig::$adminHttpPort, ServerConfig::$adminHttpHost, $recordPath, ServerConfig::$registryClientAddr);
 
 // playback：录像回放池（独立端口，只读索引与分段文件）
 if (ServerConfig::$playbackCount > 0) {
     $playbackWorker = \MediaServer\Process\PlaybackProcess::run(
         ServerConfig::$playbackHttpPort,
         ServerConfig::$playbackHttpHost,
-        __DIR__ . '/record'
+        $recordPath
     );
     $playbackWorker->count = ServerConfig::$playbackCount;
     $playbackWorker->reusePort = true;

@@ -24,7 +24,7 @@ export function createApi(getToken: () => string, onUnauthorized: () => void) {
       throw e
     }
     const data = await res.json() as { code?: number; msg?: string } & T
-    if (data && typeof data === 'object' && data.code !== undefined && data.code !== 200) {
+    if (data && typeof data === 'object' && !Array.isArray(data) && data.code !== undefined && data.code !== 200) {
       throw new ApiError(data.msg || 'Request failed')
     }
     return data

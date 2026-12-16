@@ -18,6 +18,8 @@
   var SHOTS = {
     dashboard: { zh: 'screenshots/dashboard.png', en: 'screenshots/dashboard-en.png' },
     live: { zh: 'screenshots/live-preview.png', en: 'screenshots/live-en.png' },
+    cover: { zh: 'screenshots/cover-zoom.png', en: 'screenshots/cover-zoom-en.png' },
+    relay: { zh: 'screenshots/relay.png', en: 'screenshots/relay-en.png' },
     playback: { zh: 'screenshots/playback.png', en: 'screenshots/record-en.png' },
     settings: { zh: 'screenshots/settings.png', en: 'screenshots/settings-en.png' }
   };
@@ -34,6 +36,14 @@
     live: {
       zh: '直播管理：分辨率、帧率、编码、实时码率、播放数、流详情与内嵌预览',
       en: 'Live streams: resolution, frame rate, codec, live bitrate, viewer counts, stream details and preview'
+    },
+    cover: {
+      zh: '封面放大：点击缩略图查看大图，封面按周期自动更新',
+      en: 'Cover zoom: open a thumbnail in a large view that refreshes automatically'
+    },
+    relay: {
+      zh: '拉流配置：管理 HTTP-FLV / WS-FLV / HLS 远端源，按语言显示状态',
+      en: 'Pull configs: manage HTTP-FLV / WS-FLV / HLS sources with localized statuses'
     },
     playback: {
       zh: '录像回放：选择起止时间，直接在浏览器里回看',
@@ -52,6 +62,8 @@
   var ALTS = {
     dashboard: { zh: '管理后台仪表盘', en: 'Admin console dashboard' },
     live: { zh: '直播管理页面', en: 'Live stream management page' },
+    cover: { zh: '封面放大预览', en: 'Enlarged cover preview' },
+    relay: { zh: '拉流配置页面', en: 'Remote pull configuration page' },
     playback: { zh: '录像回放弹窗', en: 'Recording replay dialog' },
     settings: { zh: '系统设置页面', en: 'Settings page' }
   };

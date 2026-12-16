@@ -51,11 +51,17 @@ final class ShmPublishStream implements PublishStreamInterface
         if (!isset($shmLayout['arena'], $shmLayout['slot'])) {
             throw new \RuntimeException("Missing arena layout for path: {$path}");
         }
+        $frameSlots = isset($shmLayout['frameSlots']) ? (int)$shmLayout['frameSlots'] : 0;
+        $gopKb = isset($shmLayout['gopKb']) ? (int)$shmLayout['gopKb'] : 0;
+        $gopBlocks = $gopKb > 0 ? (int)ceil($gopKb * 1024 / 4096) : (int)($shmLayout['gopBlocks'] ?? 0);
         $this->seg = new SharedMemoryFrameBus(
-            $path, 0, 0, false,
+            $path, false,
             (int)$shmLayout['arena'],
             (int)$shmLayout['slot'],
-            isset($shmLayout['slotsPerArena']) ? max(1, (int)$shmLayout['slotsPerArena']) : 0
+            isset($shmLayout['slotsPerArena']) ? max(1, (int)$shmLayout['slotsPerArena']) : 0,
+            isset($shmLayout['slotSize']) ? (int)$shmLayout['slotSize'] : 0,
+            $frameSlots,
+            $gopBlocks
         );
     }
 

@@ -360,25 +360,47 @@ flowchart LR
 - **段头读取不做跨调用缓存**：消费者每轮轮询都要最新 `writeSeq`，`header()` 每次调用重新读 364 字节。
 - **平台限制**：FFI 路径仅 Linux（Windows 开发环境无 FFI/.so）；`CoverDecoder::isAvailable()` 返回 false 时 cover worker 记录告警并跳过。
 
-## 9. FFmpeg 依赖精简
+## 11. FFmpeg 依赖构建
 
-### 9.1 默认依赖链
+封面截图需要两个 FFmpeg 动态库，项目不提交二进制文件，首次部署时在 Linux/WSL 本地构建：
 
-系统包 libavcodec.so.60 默认拉 97 个依赖（libvpx、libaom、libdav1d、libcairo、libfreetype、libglib 等），大部分是编码器和图像处理库，封面场景用不到。
+```
+vendor/ffmpeg/lib/
+├── libavcodec.so.60   # H264/H265 解码 + MJPEG 编码（必需）
+└── libavutil.so.58    # 基础工具（必需）
+```
 
-### 9.2 精简构建
+`CoverDecoder::isAvailable()` 检查 `libavcodec.so.60` 是否存在；缺少时 cover worker 记录告警并跳过，不影响其它功能。也可设 `MP_COVER_COUNT=0` 完全关闭封面进程。
 
-只保留 H264/H265 解码 + MJPEG 编码，依赖从 97 降到 8：
+### 11.1 为什么不用系统 FFmpeg
 
-| 保留 | 去掉 |
-|---|---|
-| libavcodec + libavutil | libvpx、libaom、libdav1d（AV1/VP8/VP9 编码器） |
-| libc + libm + libz | libcairo、libfreetype、libfontconfig（字幕渲染） |
-| libpthread + libdl + librt | librsvg、libglib、libgobject（GUI 依赖） |
+系统包 `libavcodec.so.60` 默认拉 97 个依赖（libvpx、libaom、libdav1d、libcairo、libfreetype、libglib 等），大部分是编码器和图像处理库，封面场景用不到。精简构建只保留 H264/H265 解码 + MJPEG 编码。
 
-### 9.3 构建命令
+注意：精简库与系统 `ffmpeg` CLI 不兼容（缺少系统 ffmpeg 需要的编码器）。测试脚本用系统 `ffmpeg` 生成帧、FFI 解码用精简库，两者分开加载即可。
+
+FFI 不支持静态库（`FFI::cdef` 只能加载 `.so`），静态库需写 PHP 扩展，不在本项目范围内。
+
+### 11.2 一键构建脚本
+
+在 Linux / WSL Ubuntu 24.04 上验证通过。整段复制到终端执行即可：
 
 ```bash
+# 1. 安装构建依赖
+sudo apt-get update
+sudo apt-get install -y nasm yasm build-essential pkg-config
+
+# 2. 下载 FFmpeg 6.1.1 源码（ffmpeg.org 直连超时时用 GitHub 镜像）
+cd /mnt/f/work-data/media-server          # 换成你的项目目录
+mkdir -p vendor/ffmpeg
+cd vendor/ffmpeg
+curl -sL -o ffmpeg-6.1.1.tar.gz \
+  https://github.com/FFmpeg/FFmpeg/archive/refs/tags/n6.1.1.tar.gz
+# GitHub tag 归档解压目录通常是 FFmpeg-6.1.1，显式改名避免大小写差异
+tar xzf ffmpeg-6.1.1.tar.gz
+[ -d FFmpeg-6.1.1 ] && mv FFmpeg-6.1.1 ffmpeg-6.1.1
+
+# 3. 精简配置：只保留 H264/H265 解码 + MJPEG 编码
+cd ffmpeg-6.1.1
 ./configure --enable-shared --disable-static \
   --disable-everything \
   --enable-decoder=h264,hevc \
@@ -389,102 +411,73 @@ flowchart LR
   --disable-alsa --disable-jack --disable-libpulse \
   --disable-sdl2 --disable-ffprobe --disable-ffplay \
   --disable-doc --disable-htmlpages --disable-manpages \
-  --disable-podpages --disable-txtpages \
-  --extra-cflags="-I/usr/include/x86_64-linux-gnu" \
-  --extra-ldflags="-L/usr/lib/x86_64-linux-gnu"
-make -j$(nproc)
-make install
-```
-
-### 9.4 部署
-
-精简构建产出 `libavcodec.so.60` + `libavutil.so.58`，部署时只需 8 个核心库（libavcodec、libavutil、libc、libm、libz、libpthread、libdl、librt），无编码器/字幕/GUI 依赖链。
-
-FFI 不支持静态库（`FFI::cdef` 只能加载 `.so`），静态库需写 PHP 扩展，代码量翻倍，不推荐。
-
-### 9.5 构建记录（WSL Ubuntu 24.04，2026-12-11）
-
-**环境准备：**
-
-```bash
-sudo apt-get install -y nasm yasm libavcodec-dev libavutil-dev libswscale-dev
-```
-
-**源码下载（GitHub 镜像，ffmpeg.org 直连超时）：**
-
-```bash
-cd vendor/ffmpeg
-curl -sL -o ffmpeg-sources.tar.xz https://github.com/FFmpeg/FFmpeg/archive/refs/tags/n6.1.1.tar.gz
-tar xzf ffmpeg-sources.tar.xz && mv FFmpeg-n6.1.1 ffmpeg-6.1.1
-```
-
-**配置（精简构建，仅 H264/H265 解码 + MJPEG 编码）：**
-
-```bash
-cd ffmpeg-6.1.1
-./configure --enable-shared --disable-static \
-  --disable-everything \
-  --enable-decoder=h264,hevc \
-  --enable-encoder=mjpeg \
-  --enable-parser=h264,hevc,mjpeg \
-  --enable-protocol=file \
-  --disable-vaapi --disable-vdpau --disable-xlib \
-  --disable-alsa --disable-libpulse --disable-sdl2 \
-  --disable-ffprobe --disable-ffplay \
-  --disable-doc --disable-htmlpages --disable-manpages \
   --disable-podpages --disable-txtpages
+
+# 4. 编译
+make -j$(nproc)
+
+# 5. 复制产物到项目目录（注意 .so.60 / .so.58 带 SONAME 后缀）
+cd ..
+mkdir -p lib
+cp ffmpeg-6.1.1/libavcodec/libavcodec.so.60* lib/
+cp ffmpeg-6.1.1/libavutil/libavutil.so.58* lib/
+ls -lh lib/
+
+# 6. 验证：确认两个库存在且能被 PHP FFI 加载
+cd /mnt/f/work-data/media-server
+php -r '
+require "vendor/autoload.php";
+require "src/functions.php";
+echo MediaServer\Utils\CoverDecoder::isAvailable() ? "FFI OK\n" : "FFI NOT AVAILABLE\n";
+'
 ```
 
-**编译安装：**
+`isAvailable()` 输出 `FFI OK` 即可启动封面进程。
+
+### 11.3 运行时的动态库查找
+
+`CoverDecoder` 在加载库前会设置：
+
+```php
+putenv('LD_LIBRARY_PATH=' . __DIR__ . '/../../vendor/ffmpeg/lib');
+```
+
+因此正常启动服务即可找到库。若用自定义启动脚本或遇到 `libavcodec.so.60: cannot open shared object file`，手动指定：
 
 ```bash
-make -j$(nproc)
+export LD_LIBRARY_PATH="$PWD/vendor/ffmpeg/lib:$LD_LIBRARY_PATH"
+php start.php start
 ```
 
-**产物（复制到 vendor/ffmpeg/lib/）：**
+### 11.4 平台与许可说明
 
-| 文件 | 大小 | 依赖数 |
-|---|---|---|
-| libavcodec.so.60 | 14MB | 24（系统包 97） |
-| libavutil.so.58 | 3.3MB | 4（系统包 23） |
-| libswscale.so.7 | 2.6MB | — |
+- 构建产物是 **Linux x86_64 专用**，不同发行版/架构需在本机重新构建
+- 精简库依赖少量系统库（libc、libm、libz、libpthread 等），不是完全静态自包含
+- FFmpeg 6.1.1 源码遵循 LGPL/GPL 许可（本构建未启用 `--enable-gpl`，按 LGPL 处理）；分发构建产物时需一并保留 `vendor/ffmpeg/FFmpeg-6.1.1/LICENSE.md` 与对应 COPYING 文件
+- 项目不提交二进制库，部署方按需要构建，避免把平台相关产物塞进仓库
 
-**验证：** FFI 加载精简 libavcodec.so.60 成功（`avcodec_find_decoder(H264)` 返回非空），FFI 链路可用。
-
-**注意：** 精简库与系统 ffmpeg CLI 不兼容（精简库缺系统 ffmpeg 需要的编码器），测试脚本生成帧用系统 ffmpeg，FFI 解码用精简库——两者分开加载即可。
-
-### 9.6 精简构建能力清单
+### 11.5 精简构建能力清单
 
 | 能力 | 状态 | 说明 |
 |---|---|---|
 | H264 解码 | ✅ | `avcodec_find_decoder(27)` |
 | H265 解码 | ✅ | `avcodec_find_decoder(173)` |
 | MJPEG 编码 | ✅ | `avcodec_find_encoder(7)`，在 libavcodec 内 |
-| H264 编码 | ❌ | 精简构建未包含，不能转码 |
-| H265 编码 | ❌ | 同上 |
+| H264/H265 编码 | ❌ | 精简构建未包含，不支持转码 |
 | VP8/VP9/AV1 编码 | ❌ | 同上 |
-| 像素转换（swscale） | ✅ | libswscale.so.7 已构建，封面场景不需要 |
+| 像素转换（swscale） | ❌ | 封面场景不需要，未复制 libswscale |
 
-**封面场景不需要转码**——解码 H264/H265 → 编码 MJPEG 是"解码 + 编码"，不是"转码"（转码 = 解码 A → 编码 B 同格式）。文档 [codec-capability-assessment.md](./codec-capability-assessment.md) 结论也是"主链路保持零转码"。
-
-**如需加转码能力**（如 H265 直播流转 H264 播出），重新构建加编码器：
+### 11.6 功能验证
 
 ```bash
-./configure ... --enable-encoder=h264,h265,mjpeg \
-  --enable-libx264 --enable-libx265  # 需要 libx264-dev / libx265-dev
+# 单帧解码（需要系统 ffmpeg 生成测试帧 + 精简库解码）
+php tests/cover_decoder_standalone.php
+
+# control + cover 进程端到端
+php tests/cover_e2e.php
 ```
 
-### 5.7 统一测试脚本
-
-[tests/ffi_keyframe_snapshot.php](../tests/ffi_keyframe_snapshot.php) 统一支持 H264 + H265，零拷贝取帧：
-
-```
-=== H264 1080p ===
-open2=13.65ms decode=3.41ms encode=6.45ms total=23.50ms jpeg=53KB ✅
-
-=== H265 1080p ===
-open2=4.17ms decode=4.40ms encode=4.21ms total=12.78ms jpeg=32KB ✅
-```
+另有统一测试脚本 [tests/ffi_keyframe_snapshot.php](../tests/ffi_keyframe_snapshot.php)，支持 H264 + H265 零拷贝取帧验证。
 
 **零拷贝路径：** shmat 直连 shm 段 → AVPacket.data 指向段内帧数据 → 解码 → MJPEG 编码 → JPEG 输出。`shmdt` 和 `bus->close` 在解码+编码完成后才调用（提前调用会导致 shm 段解除映射，packet.data 指向的内存失效）。
 

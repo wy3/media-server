@@ -19,6 +19,7 @@ use MediaServer\Process\IngestProcess;
 use MediaServer\Process\PlaybackProcess;
 use MediaServer\Process\PlayProcess;
 use MediaServer\Process\RecordProcess;
+use MediaServer\Process\RelayProcess;
 use MediaServer\ServerConfig;
 
 ServerConfig::loadFromEnv();
@@ -68,6 +69,10 @@ switch ($process) {
             $argv[3] ?? ServerConfig::$registryClientAddr,
             (int)($argv[4] ?? 0)
         );
+        break;
+
+    case 'relay':
+        RelayProcess::run($argv[2] ?? ServerConfig::$registryClientAddr);
         break;
 
     case 'control':

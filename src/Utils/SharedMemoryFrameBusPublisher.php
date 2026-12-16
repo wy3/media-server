@@ -37,9 +37,6 @@ class SharedMemoryFrameBusPublisher implements FrameBusInterface
     /** @var array<string, int> path => 上次告警的 GOP 帧数 */
     private array $dropWarnedAt = [];
 
-    /** 共享内存流目录（生产者登记/注销段布局，供任意进程自发现） */
-    private ?ShmStreamDirectory $directory = null;
-
     /** 单个 slot 的字节数（由构造参数推导，登记到目录时下发） */
     private int $slotSize;
 
@@ -60,32 +57,7 @@ class SharedMemoryFrameBusPublisher implements FrameBusInterface
     public function publish(MediaFrame $frame, PublishStreamInterface $publisher): void
     {
         $path = $publisher->getPublishPath();
-
-        // 每个 path 一个 slot，懒创建（arena 槽位来自 control 的 publish.req 下发）
-        if (!isset($this->segments[$path])) {
-            $layout = \MediaServer\MediaServer::getStreamShmLayout($path);
-            if (!isset($layout['arena'], $layout['slot'])) {
-                // 只支持 arena 模式；缺布局说明 control 还没下发，属协议错误。
-                throw new \RuntimeException("Missing arena layout for path: {$path}");
-            }
-            $this->segments[$path] = new SharedMemoryFrameBus(
-                $path, $this->frameSlots, $this->dataKb, true,
-                (int)$layout['arena'],
-                (int)$layout['slot'],
-                isset($layout['slotsPerArena']) ? max(1, (int)$layout['slotsPerArena']) : 0
-            );
-            // 段布局登记到共享内存目录：cover 等消费者无需 control 下发即可自发现
-            $this->directory ??= ShmStreamDirectory::open(true);
-            $this->directory?->register(
-                $path,
-                (int)$layout['arena'],
-                (int)$layout['slot'],
-                $this->segments[$path]->frameSlots(),
-                $this->segments[$path]->gopBlocks(),
-                isset($layout['slotsPerArena']) ? max(1, (int)$layout['slotsPerArena']) : 0,
-                $this->slotSize
-            );
-        }
+        $this->ensureSegment($path);
 
         // 帧序列化：MediaFrame 的 __toString() 就是 payload
         $payload = (string)$frame;
@@ -139,14 +111,40 @@ class SharedMemoryFrameBusPublisher implements FrameBusInterface
     }
 
     /**
+     * 确保该 path 的共享内存段已建立。
+     *
+     * 拉流配置拉流在 publish.req 成功后可能数秒才拿到第一帧；若此时不先建段，
+     * play 进程收到 notify.publish 后会 attach 一个尚未存在的段并退出。
+     */
+    public function ensureSegment(string $path): void
+    {
+        if (isset($this->segments[$path])) {
+            return;
+        }
+        $layout = \MediaServer\MediaServer::getStreamShmLayout($path);
+        if (!isset($layout['arena'], $layout['slot'])) {
+            throw new \RuntimeException("Missing arena layout for path: {$path}");
+        }
+        $frameSlots = isset($layout['frameSlots']) ? (int)$layout['frameSlots'] : $this->frameSlots;
+        $gopKb = isset($layout['gopKb']) ? (int)$layout['gopKb'] : $this->dataKb;
+        $gopBlocks = $gopKb > 0 ? (int)ceil($gopKb * 1024 / 4096) : 0;
+        $this->segments[$path] = new SharedMemoryFrameBus(
+            $path, true,
+            (int)$layout['arena'],
+            (int)$layout['slot'],
+            isset($layout['slotsPerArena']) ? max(1, (int)$layout['slotsPerArena']) : 0,
+            isset($layout['slotSize']) ? (int)$layout['slotSize'] : 0,
+            $frameSlots,
+            $gopBlocks
+        );
+    }
+
+    /**
      * 通知所有消费进程该路流已结束（unpublish）。
      * 注册表注销在 MediaServer 的 on_close 里完成，这里只清本进程段缓存。
      */
     public function notifyStreamEnd(string $path): void
     {
-        // 先从共享内存目录注销，避免消费者继续看到已结束的流
-        $this->directory?->unregister($path);
-
         unset(
             $this->segments[$path],
             $this->gopCount[$path],
@@ -198,3 +196,4 @@ class SharedMemoryFrameBusPublisher implements FrameBusInterface
         return false;
     }
 }
+

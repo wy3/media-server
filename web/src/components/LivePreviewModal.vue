@@ -41,9 +41,8 @@ async function open(): Promise<void> {
     return
   }
   try {
-    // 该浏览器内核可能不支持 AAC 的 MSE SourceBuffer；用后端参数直接关闭音轨，
-    // 比播放器侧配置更可靠（mpegts.js 此版本没有 disableAudio 配置项）。
-    const url = previewUrl(path) + '?disableAudio=1'
+    // 默认带音频播放。带声音的自动播放可能被浏览器策略拦截，此时提示用户手动点播放。
+    const url = previewUrl(path)
     player = mpegts.createPlayer({
       type: 'flv',
       url,
@@ -54,8 +53,10 @@ async function open(): Promise<void> {
     player.attachMediaElement(videoRef.value)
     player.load()
     // 不 await play()：后台标签/省电策略会拒绝该 promise，但播放器已加载数据，
-    // 回到前台后仍可播放；把拒绝当成失败会误报并中断预览流程。
-    void player.play().catch(() => {})
+    // 回到前台或用户点击播放后仍可播放。
+    void player.play().catch(() => {
+      msg.value = t('live.tapToPlay')
+    })
     msg.value = ''
   } catch (e) {
     msg.value = t('live.startFailed', { msg: (e as Error).message })
@@ -73,7 +74,7 @@ onBeforeUnmount(destroy)
   <div v-if="stream" class="modal-backdrop" @click.self="emit('close')">
     <div class="modal">
       <div class="modal-head"><h3>{{ t('live.previewTitle', { path: stream.publishStreamPath }) }}</h3><button @click="emit('close')">×</button></div>
-      <video ref="videoRef" controls autoplay muted></video>
+      <video ref="videoRef" controls autoplay></video>
       <p v-if="msg" class="muted">{{ msg }}</p>
     </div>
   </div>

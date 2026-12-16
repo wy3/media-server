@@ -51,9 +51,20 @@
 - 每个 cover 进程按 `crc32(path) % coverCount` 分片，同一路流始终只由一个进程处理
 - 流列表来自共享内存目录，封面刷新不依赖注册表进程在线
 - 刷新周期可配（`MP_COVER_REFRESH_INTERVAL`，默认 60 秒），`MP_COVER_COUNT` 设置进程数
-- 封面通过 `/covers/<文件名>.jpg` 访问，管理后台直播列表展示缩略图并提供手动刷新按钮
+- 封面通过 `/covers/<文件名>.jpg` 访问
+- 管理后台直播列表展示缩略图；首次打开时显示本地绘制的图片占位画面，不依赖默认图片加载失败样式，封面生成后自动显示
+- 页面按封面生成周期（默认 60 秒）重新请求缩略图，请求带时间戳参数以绕开浏览器缓存
+- 点击缩略图或占位画面可放大查看，大图也按相同周期自动更新；按 `Esc` 或点击空白处关闭
 - 支持 H.264 与 H.265（HEVC）。H.265 解码器有重排序缓冲，每次截图会连续送入多帧
 
+### 远端拉流配置（实验性）
+
+`relay` 进程可将远端 HTTP-FLV、WS-FLV 或 HLS 地址拉取为本机直播流：
+
+- 在「拉流配置」页面新增、编辑、启动、停止或删除配置，支持按协议、本地流路径、音频策略和全局代理设置
+- 本地流复用现有的播放、录像与封面截图流程；配置与运行状态保存在 SQLite 中
+- 服务启动后可自动拉流；状态、最近错误和最近连接时间显示在列表中
+- 通过 `MP_RELAY_COUNT` 设置拉流 worker 数
 ### 录像（实验性）
 
 - H.264/AAC、H.265/AAC 实时封装为 fMP4（`ftyp + moov + moof/mdat`）
@@ -78,7 +89,8 @@
 
 - 入口：`http://<host>:18099/admin/`
 - Token 登录鉴权（进程内 token，默认有效期 24 小时，服务重启后失效）
-- 面板：仪表盘、直播管理（实时码率与流详情）、录像管理（含指定时间回放）、系统设置
+- 面板：仪表盘、直播管理（实时码率、流详情、封面放大与自动更新）、录像管理（含指定时间回放）、拉流配置、系统设置
+- 所有固定文案均由 i18n 资源提供，包括拉流任务状态；中英文切换后界面即时更新
 - 中英双语界面，右上角切换语言，选择记录在浏览器 localStorage
 
 ### E2E 测试
@@ -110,9 +122,10 @@ php start.php
 | 拉流 HTTP-FLV / WS-FLV | `$playHttpHost` / `$playHttpPort` | `0.0.0.0:18080` |
 | 管理后台 | `$adminHttpHost` / `$adminHttpPort` | `0.0.0.0:18099` |
 | 录像回放 | `$playbackHttpHost` / `$playbackHttpPort` | `0.0.0.0:18082` |
+| 远端拉流 | `MP_RELAY_COUNT` | `1` |
 | 注册中心 | `$registryHost` / `$registryPort` | `0.0.0.0:18090` |
 
-推流与拉流各自独立监听。`$ingestCount` / `$playCount` / `$recordCount` / `$coverCount` / `$playbackCount` 控制 worker 数；环境变量 `MP_INGEST_*_PORT` / `MP_PLAY_*_PORT` / `MP_PLAYBACK_*_PORT` 可覆盖监听端口。封面生成用 `MP_COVER_COUNT` 开关（设 `0` 关闭）。
+推流与拉流各自独立监听。`$ingestCount` / `$playCount` / `$recordCount` / `$coverCount` / `$relayCount` / `$playbackCount` 控制 worker 数；环境变量 `MP_INGEST_*_PORT` / `MP_PLAY_*_PORT` / `MP_PLAYBACK_*_PORT` 可覆盖监听端口。封面生成用 `MP_COVER_COUNT` 开关（设 `0` 关闭）。
 
 录像回放运行在独立的 playback 进程池，地址为 `http://<host>:18082/playback/<app>/<stream>?start=<毫秒>&end=<毫秒>`；管理后台不处理回放请求。
 
@@ -161,6 +174,14 @@ Web 播放可配合 [mpegts.js](https://github.com/xqq/mpegts.js)、[Aliplayer](
 | Login | Settings |
 |---|---|
 | ![Login](docs/screenshots/login-en.png) | ![Settings](docs/screenshots/settings-en.png) |
+
+| 拉流配置（中文） | Pull configs（English） |
+|---|---|
+| ![拉流配置](docs/screenshots/relay.png) | ![Pull configs](docs/screenshots/relay-en.png) |
+
+| 封面放大（中文） | Cover zoom（English） |
+|---|---|
+| ![封面放大](docs/screenshots/cover-zoom.png) | ![Cover zoom](docs/screenshots/cover-zoom-en.png) |
 
 ## 配置
 
@@ -236,6 +257,11 @@ X-Auth-Token: <token>
 | `getSettings` | 当前配置（不含敏感信息） | `[]` |
 | `adminRecordSet` | 设置某路流的录像开关 | `[{path, enabled}]` |
 | `adminRecordList` | 列出所有显式录像开关 | `[]` |
+| `listRelaySources` | 列出远端拉流配置及运行状态 | `[]` |
+| `saveRelaySource` | 新增或修改拉流配置 | `[{source}]` |
+| `removeRelaySource` | 删除拉流配置 | `[{id}]` |
+| `startRelaySource` / `stopRelaySource` | 启动或停止拉流任务 | `[{id}]` |
+| `getProxyUrl` / `setProxyUrl` | 读取或设置全局 HTTP 代理 | `[]` / `[{proxyUrl}]` |
 | `listCovers` | 封面索引（`path` → `{file, generatedAt, source}`） | `[]` |
 | `refreshCover` | 通知封面进程立即为某路流截图 | `[{path}]` |
 
@@ -316,19 +342,23 @@ php tests/smoke.php
 
 覆盖自动加载、MP4 box 字节结构、RTMP 握手回显、AVC SPS 解析、录像路径归一与 SQLite 索引读写，以及 HTTP chunked 流式解析（跨包 chunk、终止块后的 pipelined 字节、chunk 大小溢出、连接关闭清理）。
 
-**推拉流 E2E 验证**（需服务器已启动，且 `ffmpeg` / `ffprobe` 可用）：
+**E2E 测试**（WSL/Linux，依赖 ffmpeg / ffprobe；每组自包含进程与端口，互不干扰）：
 
 ```bash
-# HTTP-FLV chunked 推流 + HTTP-FLV 播放
-ffmpeg -re -f lavfi -i testsrc=size=320x180:rate=15 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -f flv \
-  http://127.0.0.1:18081/live/test.flv
-curl -N http://127.0.0.1:18080/live/test.flv
-
-# RTMP 推流 + RTMP 播放
-ffmpeg -re -f lavfi -i testsrc=size=320x180:rate=15 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -f flv \
-  rtmp://127.0.0.1:1935/live/test2
-ffprobe rtmp://127.0.0.1:1936/live/test2
+php tests/e2e/run.php              # 运行全部组
+php tests/e2e/run.php push pull    # 只运行指定组
 ```
+
+| 组 | 覆盖 |
+|---|---|
+| `push` | RTMP / HTTP-FLV / WS-FLV 推流 × H.264 / H.265：注册表登记、ingest 序列头解析 |
+| `pull` | RTMP / HTTP-FLV / WS-FLV 拉流 × H.264 / H.265：ffmpeg/curl/WS 客户端拉流，ffprobe 校验轨道，ffmpeg 全量解码 |
+| `admin` | 管理后台：登录鉴权（401/200/token）、流列表、统计、踢出推流 |
+| `record` | 录像进程：按流开关、多 worker 单 owner、故障重派 epoch、playback 回放 |
+| `cover` | 截图进程：H.264/H.265 推流自动截图、手动刷新、封面索引 |
+| `relay` | 远端源拉流：HTTP-FLV / WS-FLV / HLS 配置、启动、停止与本地流产出 |
+
+每组用例流程：启动所需进程（control/ingest/play/record/cover）→ ffmpeg 推流 → 拉流或查询 → ffprobe/ffmpeg 校验 → 清理进程。H.265 推流走 legacy codecId=12（ffmpeg 6.x 的 `-flvflags enhanced_rtmp` 不可用，服务端对 legacy 与 Enhanced 均按 HEVC 解析）。
 
 **回放 E2E 测试** （需服务器已启动，且 `ffmpeg` / `ffprobe` 可用）：
 
@@ -364,9 +394,10 @@ src/
 ├── Flv/          FLV 发布/播放流
 ├── Http/         HTTP 服务器（直播/回放/后台/静态文件路由）
 ├── MediaReader/  FLV 标签解析（AVC/AAC/HEVC 包）
-├── Process/      各角色 worker 入口（control/ingest/play/record/cover/admin/playback）
+├── Process/      各角色 worker 入口（control/ingest/play/record/cover/relay/admin/playback）
 ├── PushServer/   推流/播放流接口
 ├── Recorder/     fMP4 封装与录像、回放切片、MP4 解析、SQLite 索引
+├── RemoteSource/ 远端源拉流（HTTP-FLV / WS-FLV / HLS）与配置存储
 ├── Rtmp/         RTMP 协议处理
 └── Utils/        二进制/HTTP/WS 工具、共享内存帧总线与流目录
 public/admin/     管理后台 SPA（Vue 3 构建产物，静态文件）
@@ -384,7 +415,8 @@ record/           录像输出目录（已 git 忽略）
 - 仅支持 H.264 / H.265（HEVC）+ AAC 编码流，其它编码可能无法正常工作
 - 浏览器播放 H.265 依赖操作系统的 HEVC 解码能力：Windows 需安装「HEVC 视频扩展」，macOS / iOS Safari 原生支持，Chrome / Edge 走系统硬解；未安装时画面会静默黑屏（无报错），建议后台用 `video.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"')` 预检
 - H.265 推流在 FFmpeg 6.x 下走 legacy FLV `codecId=12` 即可；FFmpeg 7.x 仅在需要 Enhanced RTMP `hvc1` 封装时才必需
-- 多进程部署：control / ingest / play / record / cover / admin / playback 各为单用途 worker；增加 play worker 扩展拉流，增加 ingest worker 扩展推流
+- 多进程部署：control / ingest / play / record / cover / relay / admin / playback 各为单用途 worker；增加 play worker 扩展拉流，增加 ingest worker 扩展推流
+- 远端源拉流与按时间回放为实验性功能；HLS 拉流依赖远端分片的稳定性
 - 录像与指定时间回放为实验性功能（任务调度、按流开关、独立回放进程池），不参与上面的容量基准测试（基准测试关闭录像）
 - 封面截图仅支持 Linux（依赖 FFI + libav），其它平台请设 `MP_COVER_COUNT=0`。H.265 封面每次截图需要连续送入多帧，因为解码器有重排序缓冲
 - 时延测试方法精度有限（±30ms），仅能检测数量级劣化，不能用于精细对比

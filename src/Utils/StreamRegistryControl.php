@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace MediaServer\Utils;
 
 use PDO;
+use MediaServer\RemoteSource\Common\RelaySourceManager;
 use Workerman\Connection\TcpConnection;
 use Workerman\Timer;
 use Workerman\Worker;
@@ -46,11 +47,37 @@ class StreamRegistryControl
      */
     private static array $arenas = [];
 
+    /** 共享内存流目录：control 在发布/注销时登记/删除，消费进程据此读取布局。 */
+    private static ?ShmStreamDirectory $shmDirectory = null;
+
+    private static function shmDirectory(): ?ShmStreamDirectory
+    {
+        return self::$shmDirectory ??= ShmStreamDirectory::open(true);
+    }
+
     private static function slotsPerArena(): int
     {
         // arena 是唯一支持的共享内存布局，不提供关闭开关；
         // 槽数只能通过 MP_SHM_SLOTS_PER_ARENA 调容量。
         return max(1, \MediaServer\ServerConfig::$shmSlotsPerArena);
+    }
+
+    /**
+     * 单槽完整布局（control 下发给生产者）。返回 frameSlots/gopKb/slotSize，
+     * 保证各进程用同一组值建段，不再从本地配置推导。
+     */
+    private static function shmLayout(): array
+    {
+        $frameSlots = \MediaServer\ServerConfig::$shmFrameSlots > 0
+            ? \MediaServer\ServerConfig::$shmFrameSlots : 200;
+        $gopKb = \MediaServer\ServerConfig::$shmDataKb > 0
+            ? \MediaServer\ServerConfig::$shmDataKb : 2048;
+        $gopBlocks = (int)ceil($gopKb * 1024 / 4096);
+        return [
+            'frameSlots' => $frameSlots,
+            'gopKb' => $gopKb,
+            'slotSize' => 4096 + 4 * 65536 + $frameSlots * 40 + $gopBlocks * 4096,
+        ];
     }
 
     /**
@@ -139,6 +166,9 @@ class StreamRegistryControl
     /** 封面刷新定时器是否已启动 */
     private static bool $coverTimerStarted = false;
 
+    /** 拉流配置管理器 */
+    private static ?RelaySourceManager $relayManager = null;
+
     /** 录像 worker 心跳/上报超时（秒） */
     private const RECORD_WORKER_STALE_AFTER = 6.0;
 
@@ -165,6 +195,27 @@ class StreamRegistryControl
     public static function setDbFile(string $file): void
     {
         self::$dbFile = $file;
+    }
+
+    /**
+     * 在 control 子进程启动时初始化拉流配置管理器。
+     *
+     * 必须在 fork 之后调用：fork 前打开 SQLite 会让 WAL/SHM 文件描述符
+     * 被多个子进程共享，某个子进程退出时会把 WAL 文件删掉，导致写入丢失。
+     */
+    public static function initRelayManager(): void
+    {
+        $file = self::dbFile();
+        $relayDb = dirname($file) . DIRECTORY_SEPARATOR . 'relay_sources.db';
+        self::$relayManager = new RelaySourceManager(
+            $relayDb,
+            static function (int $pid, array $event): void {
+                self::pushToRole('relay', $pid, $event);
+            },
+            static function (string $path): bool {
+                return isset(self::$streams[$path]);
+            }
+        );
     }
 
     public static function dbFile(): string
@@ -214,7 +265,7 @@ class StreamRegistryControl
                 self::$conns[$connId] = ['role' => $role, 'pid' => (int)($msg['pid'] ?? 0)];
                 // subscribe 收 notify.publish/unpublish；record 只收 notify.record.*
                 // cover 收 notify.cover.refresh
-                if (in_array($role, ['subscribe', 'record', 'cover'], true)) {
+                if (in_array($role, ['ingest', 'subscribe', 'record', 'cover', 'relay'], true)) {
                     self::$notifyTargets[$connId] = $conn;
                 }
                 if ($role === 'subscribe') {
@@ -222,20 +273,25 @@ class StreamRegistryControl
                     $conn->send(json_encode(['op' => 'notify.hello', 'paths' => array_keys(self::$streams)]) . "\n");
                 }
                 $conn->send(json_encode(['mid' => $mid, 'ok' => true]) . "\n");
+                if ($role === 'relay' && (int)($msg['pid'] ?? 0) > 0) {
+                    self::$relayManager?->registerWorker((int)$msg['pid']);
+                }
                 return;
             }
             // 未握手先发业务消息：按 op 前缀推断角色自动注册
             $role = str_starts_with($op, 'admin.') ? 'admin'
                 : (str_starts_with($op, 'record.') ? 'record'
+                : (str_starts_with($op, 'relay.') ? 'relay'
                 : (str_starts_with($op, 'subscribe.') ? 'subscribe'
-                : (str_starts_with($op, 'hello') && ($msg['role'] ?? '') === 'cover' ? 'cover' : 'ingest')));
+                : ((str_starts_with($op, 'hello') && ($msg['role'] ?? '') === 'cover') ? 'cover' : 'ingest'))));
             self::$conns[$connId] = ['role' => $role, 'pid' => (int)($msg['pid'] ?? 0)];
-            if (in_array($role, ['subscribe', 'record', 'cover'], true)) {
+            if (in_array($role, ['ingest', 'subscribe', 'record', 'cover', 'relay'], true)) {
                 self::$notifyTargets[$connId] = $conn;
             }
             if ($role === 'subscribe') {
                 self::$subscribers[$connId] = $conn;
             }
+            // relay.register 会显式注册；这里不按 ingest 注册，避免普通推流 worker 认领拉流任务
             // 不 return——继续处理本条消息
         }
 
@@ -265,7 +321,26 @@ class StreamRegistryControl
                     $shm['slotsPerArena'] = self::slotsPerArena();
                     self::$arenas[$loc['arena']]['slots'][$loc['slot']] = $path;
                 }
-                self::$streams[$path] = ['pid' => $pid, 'ts' => microtime(true), 'shm' => $shm];
+                // slotSize 由 control 统一计算下发，所有进程据此算 slotOffset，
+                // 不再依赖各进程本地构造参数推导（消费端硬编码 0/0 会算错 slot>0 的偏移）。
+                // 单槽布局由 control 统一计算下发：生产者据此建段，
+                // 消费进程从 ShmStreamDirectory 读取同一份布局。
+                $shmLayout = self::shmLayout();
+                $shm['frameSlots'] = $shmLayout['frameSlots'];
+                $shm['gopKb'] = $shmLayout['gopKb'];
+                $shm['slotSize'] = $shmLayout['slotSize'];
+                $role = (string)($msg['role'] ?? 'ingest');
+                self::$streams[$path] = ['pid' => $pid, 'ts' => microtime(true), 'shm' => $shm, 'role' => $role];
+                // 登记到共享内存目录：消费进程从此处读取权威布局。
+                self::shmDirectory()?->register(
+                    $path,
+                    (int)$shm['arena'],
+                    (int)$shm['slot'],
+                    (int)$shm['frameSlots'],
+                    (int)ceil((int)$shm['gopKb'] * 1024 / 4096),
+                    (int)($shm['slotsPerArena'] ?? self::slotsPerArena()),
+                    (int)$shm['slotSize']
+                );
                 self::$conns[$connId]['pid'] = $pid;
                 self::$conns[$connId]['paths'][$path] = $path;
                 self::$dirty = true;
@@ -279,7 +354,9 @@ class StreamRegistryControl
 
             case 'publish.end':
                 $path = (string)($msg['path'] ?? '');
-                self::removeStream($path);
+                // publish.end 只是流结束通知；源是否重启由 relay.status 决定，
+                // 这里不能标记源停止，否则旧会话的结束事件会打断新会话。
+                self::removeStream($path, 0, false);
                 unset(self::$conns[$connId]['paths'][$path]);
                 break;   // fire-and-forget，无回复
 
@@ -296,6 +373,9 @@ class StreamRegistryControl
             case 'stats.report':
                 $role = (string)($msg['role'] ?? '?');
                 $pid = (int)($msg['pid'] ?? 0);
+                if (($role === 'ingest' || $role === 'relay') && $pid > 0) {
+                    self::$relayManager?->updateWorkerLoad($pid, max(0, (int)($msg['activeRelayTasks'] ?? 0)));
+                }
                 foreach ((array)($msg['data']['streams'] ?? $msg['streams'] ?? []) as $info) {
                     if (is_array($info) && isset($info['publishStreamPath'])) {
                         self::$streamInfo[(string)$info['publishStreamPath']] = $info;
@@ -393,6 +473,51 @@ class StreamRegistryControl
                 }
                 break;
 
+            // ── relay worker (execution may live in ingest) ──
+            case 'relay.register':
+                $pid = (int)($msg['pid'] ?? 0);
+                if ($pid <= 0) {
+                    $conn->send(json_encode(['mid' => $mid, 'ok' => false, 'reason' => 'missing pid']) . "\n");
+                    break;
+                }
+                self::$relayManager?->registerWorker($pid);
+                $conn->send(json_encode(['mid' => $mid, 'ok' => true]) . "\n");
+                break;
+
+            case 'relay.load':
+                self::$relayManager?->updateWorkerLoad((int)($msg['pid'] ?? 0), max(0, (int)($msg['activeTasks'] ?? 0)));
+                if ($mid > 0) {
+                    $conn->send(json_encode(['mid' => $mid, 'ok' => true]) . "\n");
+                }
+                break;
+
+            case 'relay.assign.ack':
+                self::$relayManager?->handleAssignAck(
+                    (int)($msg['pid'] ?? 0),
+                    (string)($msg['id'] ?? ''),
+                    (int)($msg['epoch'] ?? 0),
+                    (bool)($msg['ok'] ?? false),
+                    (string)($msg['reason'] ?? '')
+                );
+                break;
+
+            case 'relay.status':
+                self::$relayManager?->handleStatus(
+                    (int)($msg['pid'] ?? 0),
+                    (string)($msg['id'] ?? ''),
+                    (int)($msg['epoch'] ?? 0),
+                    is_array($msg['status'] ?? null) ? $msg['status'] : []
+                );
+                break;
+
+            case 'relay.revoke.ack':
+                self::$relayManager?->handleRevokeAck(
+                    (int)($msg['pid'] ?? 0),
+                    (string)($msg['id'] ?? ''),
+                    (int)($msg['epoch'] ?? 0)
+                );
+                break;
+
             // ── admin ──
             case 'admin.list':
                 logger()->info('[registry] admin.list streams={n}', ['n' => count(self::$streams)]);
@@ -417,8 +542,9 @@ class StreamRegistryControl
                     break;
                 }
                 $ownerPid = self::$streams[$path]['pid'];
-                // 通知 owner ingest 断开该推流
-                self::pushToRole('ingest', $ownerPid, ['op' => 'notify.kick', 'path' => $path]);
+                $ownerRole = (string)(self::$streams[$path]['role'] ?? 'ingest');
+                // 通知 owner（ingest 或 relay）断开该推流
+                self::pushToRole($ownerRole, $ownerPid, ['op' => 'notify.kick', 'path' => $path]);
                 // 通知订阅端流结束（播放端关播放、录像端 finalize）
                 self::removeStream($path);
                 $conn->send(json_encode(['mid' => $mid, 'ok' => true]) . "\n");
@@ -456,6 +582,61 @@ class StreamRegistryControl
             case 'admin.cover.set':
                 self::handleCoverSet($msg);
                 $conn->send(json_encode(['mid' => $mid, 'ok' => true]) . "\n");
+                break;
+
+            case 'admin.relay.list':
+                $conn->send(json_encode([
+                    'mid' => $mid, 'ok' => true, 'sources' => self::$relayManager?->list() ?? [],
+                ]) . "\n");
+                break;
+
+            case 'admin.relay.save':
+                $result = self::$relayManager?->save(is_array($msg['source'] ?? null) ? $msg['source'] : [])
+                    ?? ['ok' => false, 'reason' => 'relay manager unavailable'];
+                $conn->send(json_encode(array_merge(['mid' => $mid], $result)) . "\n");
+                break;
+
+            case 'admin.relay.remove':
+                $removeId = (string)($msg['id'] ?? '');
+                $removePath = self::$relayManager?->localPathFor($removeId) ?? '';
+                $result = self::$relayManager?->remove($removeId)
+                    ?? ['ok' => false, 'reason' => 'relay manager unavailable'];
+                if ($result['ok'] && $removePath !== '') {
+                    // 主动清理本地流表：不依赖 relay worker 回传 publish.end，
+                    // 避免删除配置后直播列表残留。
+                    self::removeStream($removePath, 0, false);
+                }
+                $conn->send(json_encode(array_merge(['mid' => $mid], $result)) . "\n");
+                break;
+
+            case 'admin.relay.start':
+                $result = self::$relayManager?->start((string)($msg['id'] ?? ''))
+                    ?? ['ok' => false, 'reason' => 'relay manager unavailable'];
+                $conn->send(json_encode(array_merge(['mid' => $mid], $result)) . "\n");
+                break;
+
+            case 'admin.relay.stop':
+                $stopId = (string)($msg['id'] ?? '');
+                $stopPath = self::$relayManager?->localPathFor($stopId) ?? '';
+                $result = self::$relayManager?->stop($stopId)
+                    ?? ['ok' => false, 'reason' => 'relay manager unavailable'];
+                if ($result['ok'] && $stopPath !== '') {
+                    self::removeStream($stopPath, 0, false);
+                }
+                $conn->send(json_encode(array_merge(['mid' => $mid], $result)) . "\n");
+                break;
+
+            case 'admin.relay.proxy.get':
+                $conn->send(json_encode([
+                    'mid' => $mid, 'ok' => true,
+                    'proxyUrl' => self::$relayManager?->proxyUrl() ?? '',
+                ]) . "\n");
+                break;
+
+            case 'admin.relay.proxy.set':
+                $result = self::$relayManager?->setProxyUrl((string)($msg['proxyUrl'] ?? ''))
+                    ?? ['ok' => false, 'reason' => 'relay manager unavailable'];
+                $conn->send(json_encode(array_merge(['mid' => $mid], $result)) . "\n");
                 break;
 
             default:
@@ -875,12 +1056,16 @@ class StreamRegistryControl
     /**
      * 移除流并广播 unpublish 给所有订阅端。
      */
-    protected static function removeStream(string $path): void
+    protected static function removeStream(string $path, int $fromPid = 0, bool $notifyRelay = true): void
     {
+        if ($notifyRelay) {
+            self::$relayManager?->markStopped($path, 'unpublish', $fromPid);
+        }
         unset(self::$streamInfo[$path], self::$coverRefreshSent[$path]);
         if (!isset(self::$streams[$path])) return;
         $shm = self::$streams[$path]['shm'];
         unset(self::$streams[$path]);
+        self::shmDirectory()?->unregister($path);
         self::freeSlot($shm);
         self::$dirty = true;
         self::pushToSubscribers(['op' => 'notify.unpublish', 'path' => $path]);
@@ -907,6 +1092,15 @@ class StreamRegistryControl
         $info = self::$conns[$connId];
         unset(self::$conns[$connId], self::$notifyTargets[$connId]);
 
+        if ((string)($info['role'] ?? '') === 'relay') {
+            self::$relayManager?->unregisterWorker((int)($info['pid'] ?? 0));
+        }
+        if (($info['role'] ?? '') === 'relay') {
+            // relay worker 断连：只清理流表，不标记源停止（随后会重新分配）
+            foreach (array_keys($info['paths'] ?? []) as $path) {
+                self::removeStream($path, 0, false);
+            }
+        }
         if (($info['role'] ?? '') === 'ingest') {
             foreach (array_keys($info['paths'] ?? []) as $path) {
                 self::removeStream($path);
@@ -1138,3 +1332,4 @@ class StreamRegistryControl
         }
     }
 }
+

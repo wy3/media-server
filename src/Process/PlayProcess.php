@@ -9,7 +9,6 @@ declare(strict_types=1);
 namespace MediaServer\Process;
 
 use MediaServer\MediaServer;
-use MediaServer\Recorder\RecorderManager;
 use MediaServer\Utils\SharedMemoryFrameBusConsumer;
 use MediaServer\Utils\StreamRegistryClient;
 
@@ -25,15 +24,11 @@ final class PlayProcess
             );
         };
         $worker->onWorkerStart = function ($w) use ($registryAddr, $httpPort, $httpHost) {
-            // 静态状态在 fork 后初始化，避免被其他 Worker 的 run() 覆盖
-            \MediaServer\Recorder\RecorderManager::$enabled = false;
             // play worker 绑核：默认从物理核索引 2 开始（control=0, ingest=1）
             bind_worker_cpu($w->id ?? 0, 2);
             MediaServer::enableShmStreamDiscovery();
             $consumer = new SharedMemoryFrameBusConsumer(
                 new StreamRegistryClient($registryAddr, 'subscribe'),
-                0,
-                0,
                 SharedMemoryFrameBusConsumer::IDLE_INTERVAL,
                 true    // 播放端驱动：首个播放端接入才启动刷帧，全部离开即停止
             );

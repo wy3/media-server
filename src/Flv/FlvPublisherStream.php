@@ -136,6 +136,19 @@ class FlvPublisherStream extends EventEmitter implements PublishStreamInterface
         $this->publishPath = $path;
         $this->startTimestamp = timestamp();
         $this->buffer = new BinaryStream();
+    }
+
+    /**
+     * 接入输入流并开始读取数据。
+     *
+     * 必须与 MediaServer::addPublish() 的 on_frame 挂载配合：addPublish 先挂载
+     * on_frame，再调用本方法。否则 PushInputStream 缓存的 HTTP/WS 数据在构造时
+     * 立即回放，序列头会在 on_frame 监听挂载前 emit，导致 avcC/hvcC/esds 永远
+     * 写不进 shm（RTMP 拉流表现为 missing picture / No start code）。
+     */
+    public function attachInput(): void
+    {
+        $input = $this->input;
         if ($input instanceof EventEmitter) {
             $input->on('data', [$this, 'onStreamData']);
             $input->on('error', [$this, 'onStreamError']);

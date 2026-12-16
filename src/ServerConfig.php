@@ -17,6 +17,8 @@ final class ServerConfig
     public static int $ingestCount = 1;
     public static int $playCount = 1;
     public static int $recordCount = 1;
+    /** 拉流配置拉流 worker 数（MP_RELAY_COUNT） */
+    public static int $relayCount = 1;
 
     // ── 推流进程（ingest）：RTMP 推流 + HTTP-FLV 推流 ──
     public static string $ingestRtmpHost = '0.0.0.0';
@@ -54,6 +56,9 @@ final class ServerConfig
     /** 录像开关（control 创建录像任务、record worker 执行录像） */
     public static bool $recordingEnabled = true;
 
+    /** 全局 HTTP 代理地址（如 http://127.0.0.1:7890），空=不用代理 */
+    public static string $proxyUrl = '';
+
     /** 单轮刷帧处理下一路流前的时间预算（毫秒，MP_POLL_BUDGET_MS） */
     public static float $pollBudgetMs = 4.0;
 
@@ -61,9 +66,11 @@ final class ServerConfig
     /** 每段槽数（MP_SHM_SLOTS_PER_ARENA，只调容量，不能关闭） */
     public static int $shmSlotsPerArena = 64;
     /** 帧索引槽数（MP_SHM_FRAMESLOTS，0 = 用默认 200） */
-    public static int $shmFrameSlots = 0;
+    public static int $shmFrameSlots = 600;
     /** GOP 环容量 KB（MP_SHM_DATAKB，0 = 用默认 2048） */
-    public static int $shmDataKb = 0;
+    public static int $shmDataKb = 8192;
+    /** 共享内存 key 前缀（MP_SHM_KEY_PREFIX，空=默认）。用于隔离不同实例的 shm 命名空间 */
+    public static string $shmKeyPrefix = '';
 
     /**
      * 用环境变量覆盖配置（压测 / 容器场景）。
@@ -96,9 +103,12 @@ final class ServerConfig
             'MP_SHM_SLOTS_PER_ARENA' => &self::$shmSlotsPerArena,
             'MP_SHM_FRAMESLOTS' => &self::$shmFrameSlots,
             'MP_SHM_DATAKB' => &self::$shmDataKb,
+            'MP_SHM_KEY_PREFIX' => &self::$shmKeyPrefix,
             'MP_INGEST_COUNT' => &self::$ingestCount,
             'MP_PLAY_COUNT' => &self::$playCount,
             'MP_RECORD_COUNT' => &self::$recordCount,
+            'MP_RELAY_COUNT' => &self::$relayCount,
+            'MP_PROXY_URL' => &self::$proxyUrl,
         ];
         foreach ($map as $envName => &$prop) {
             $v = getenv($envName);
@@ -113,3 +123,4 @@ final class ServerConfig
         }
     }
 }
+

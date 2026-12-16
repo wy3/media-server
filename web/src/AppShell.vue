@@ -20,6 +20,7 @@ const nav = [
   { key: 'dashboard', path: '/dashboard' },
   { key: 'live', path: '/live' },
   { key: 'record', path: '/record' },
+  { key: 'relay', path: '/relay' },
   { key: 'settings', path: '/settings' },
 ]
 

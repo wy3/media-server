@@ -322,11 +322,41 @@ class MediaServer
         ];
     }
 
+    /**
+     * 代理地址脱敏：只隐藏 user:pass，保留协议/主机/端口。
+     */
+    private static function maskProxyUrl(string $url): string
+    {
+        if ($url === '') {
+            return '';
+        }
+        $parts = parse_url($url);
+        if (!is_array($parts)) {
+            return '';
+        }
+        $out = ($parts['scheme'] ?? 'http') . '://';
+        if (isset($parts['user'])) {
+            $out .= $parts['user'] . ':***@';
+        }
+        $out .= (string)($parts['host'] ?? '');
+        if (isset($parts['port'])) {
+            $out .= ':' . $parts['port'];
+        }
+        return $out;
+    }
+
     static public function getSettings(): array
     {
         return [
             'server' => [
+                'ingestRtmpPort' => ServerConfig::$ingestRtmpPort,
+                'ingestHttpPort' => ServerConfig::$ingestHttpPort,
+                'playRtmpPort' => ServerConfig::$playRtmpPort,
                 'playHttpPort' => ServerConfig::$playHttpPort,
+                'playbackHttpPort' => ServerConfig::$playbackHttpPort,
+                'adminHttpPort' => ServerConfig::$adminHttpPort,
+                'registryPort' => ServerConfig::$registryPort,
+                'proxyUrl' => self::maskProxyUrl(ServerConfig::$proxyUrl),
             ],
             'recorder' => [
                 'enabled' => RecorderManager::$enabled,
@@ -420,6 +450,8 @@ class MediaServer
                     $pub->updateDataStats();
                 } elseif ($pub instanceof \MediaServer\Flv\FlvPublisherStream) {
                     $pub->updateDataStats();
+                } elseif (method_exists($pub, 'updateDataStats')) {
+                    $pub->updateDataStats();
                 }
                 // fps 探测：连接入池后隔一个统计周期结算（约首帧后 5~10s），与旧一次性 Timer 口径一致
                 if ($fpsTick && $pub->videoFpsCountPending) {
@@ -490,14 +522,17 @@ class MediaServer
         if (isset(self::$publishStream[$path])) return true;
 
         if (self::$shmStreamDiscovery) {
-            // 只支持 arena 模式：段 key = keyForArena。
-            // 未拿到 arena 布局说明还没收到 control 下发，此时不认为流存在。
-            $layout = self::getStreamShmLayout($path);
-            if (isset($layout['arena'], $layout['slot'])) {
-                $key = SharedMemoryFrameBus::keyForArena((int)$layout['arena']);
+            // 布局权威源是 ShmStreamDirectory：control 只通知流开始/结束，
+            // 消费进程从这里读取 arena 槽位并探测 shm 段是否已建立。
+            $dir = \MediaServer\Utils\ShmStreamDirectory::open(false);
+            $entry = $dir?->get($path);
+            if (is_array($entry) && isset($entry['arena'], $entry['slot'])) {
+                $key = SharedMemoryFrameBus::keyForArena((int)$entry['arena']);
                 $shm = @shmop_open($key, 'w', 0, 0);
                 if ($shm !== false) {
                     shmop_close($shm);
+                    // ShmPublishStream 构造需要 control 下发的布局；这里用目录条目补齐。
+                    self::setStreamShmLayout($path, $entry);
                     self::addShmPublishStream($path);
                     return true;
                 }
@@ -667,7 +702,7 @@ class MediaServer
             self::delPublishStream($path);
 
             // 推流结束通知（fire-and-forget，control 广播 notify.unpublish）
-            self::$registryClient->send('publish.end', ['path' => $path]);
+            self::$registryClient->send('publish.end', ['path' => $path, 'pid' => getmypid()]);
 
         });
 

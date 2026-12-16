@@ -46,7 +46,7 @@ final class RecordProcess
             bind_worker_cpu($w->id ?? 0, 3);
 
             $client = new StreamRegistryClient($registryAddr, 'record');
-            $consumer = new SharedMemoryFrameBusConsumer($client, 0, 0, 0.05, false);
+            $consumer = new SharedMemoryFrameBusConsumer($client, 0.05, false);
             $consumer->setIgnoreDiscovery(true);
             $consumer->setRegistryRole('record');
             MediaServer::$frameBusConsumer = $consumer;
