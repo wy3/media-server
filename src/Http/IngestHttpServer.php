@@ -118,6 +118,9 @@ class IngestHttpServer extends HttpWMServer
                 $this->rejectPublish($connection, $path, 'stream exists');
                 return;
             }
+            // addPublish 已挂载 on_frame，此时再接入输入流，
+            // 避免缓存的序列头在监听挂载前 emit（见 attachInput 注释）。
+            $flvReadStream->attachInput();
             logger()->info('stream {path} created', ['path' => $path]);
 
             // HTTP-FLV 用响应通知推流端就绪；WS 连接无需 HTTP 响应。

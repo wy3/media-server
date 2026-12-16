@@ -194,7 +194,7 @@ class SharedMemoryFrameBus
      */
     public static function keyForArena(int $arenaIndex): int
     {
-        return crc32("arena:{$arenaIndex}") & 0x7FFFFFFF;
+        return crc32(\MediaServer\ServerConfig::$shmKeyPrefix . "arena:{$arenaIndex}") & 0x7FFFFFFF;
     }
 
     private function initHeader(): void

@@ -60,13 +60,7 @@ final class CoverProcess
             $shardId = (int)($w->id ?? 0);
             $shardCount = max(1, (int)($w->count ?? 1));
 
-            // 自带定时器：扫描共享内存目录，不依赖 control 下发
-            $interval = max(5, ServerConfig::$coverRefreshInterval);
-            Timer::add($interval, static function () use ($shardId, $shardCount): void {
-                self::refreshAllFromDirectory($shardId, $shardCount);
-            });
-
-            // control 通道只用于手动刷新（立即截一张），断开也不影响自动刷新
+            // control 通道：手动刷新通知 + 定时截图结果回报索引
             $client = new StreamRegistryClient($registryAddr, 'cover');
             $client->onNotify(function (array $ev) use ($client, $shardId, $shardCount): void {
                 if ((string)($ev['op'] ?? '') === 'notify.cover.refresh') {
@@ -74,6 +68,12 @@ final class CoverProcess
                 }
             }, 'cover');
             $client->connect();
+
+            // 自带定时器：扫描共享内存目录，不依赖 control 下发
+            $interval = max(5, ServerConfig::$coverRefreshInterval);
+            Timer::add($interval, static function () use ($shardId, $shardCount, $client): void {
+                self::refreshAllFromDirectory($shardId, $shardCount, $client);
+            });
         };
         return $worker;
     }
@@ -88,7 +88,7 @@ final class CoverProcess
      * @param int $shardId 本进程分片号（0 .. shardCount-1）
      * @param int $shardCount 分片总数（= cover 进程数）
      */
-    private static function refreshAllFromDirectory(int $shardId, int $shardCount): void
+    private static function refreshAllFromDirectory(int $shardId, int $shardCount, ?StreamRegistryClient $client = null): void
     {
         $dir = ShmStreamDirectory::open(false);
         if ($dir === null) {
@@ -122,7 +122,7 @@ final class CoverProcess
                 $entry['slot'],
                 $entry['slotsPerArena'],
                 $entry['slotSize'],
-                null
+                $client
             );
         }
     }

@@ -69,6 +69,8 @@ final class ServerConfig
     public static int $shmFrameSlots = 600;
     /** GOP 环容量 KB（MP_SHM_DATAKB，0 = 用默认 2048） */
     public static int $shmDataKb = 8192;
+    /** 共享内存 key 前缀（MP_SHM_KEY_PREFIX，空=默认）。用于隔离不同实例的 shm 命名空间 */
+    public static string $shmKeyPrefix = '';
 
     /**
      * 用环境变量覆盖配置（压测 / 容器场景）。
@@ -101,6 +103,7 @@ final class ServerConfig
             'MP_SHM_SLOTS_PER_ARENA' => &self::$shmSlotsPerArena,
             'MP_SHM_FRAMESLOTS' => &self::$shmFrameSlots,
             'MP_SHM_DATAKB' => &self::$shmDataKb,
+            'MP_SHM_KEY_PREFIX' => &self::$shmKeyPrefix,
             'MP_INGEST_COUNT' => &self::$ingestCount,
             'MP_PLAY_COUNT' => &self::$playCount,
             'MP_RECORD_COUNT' => &self::$recordCount,

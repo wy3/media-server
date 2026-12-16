@@ -99,7 +99,7 @@ final class ShmStreamDirectory
      */
     public static function key(): int
     {
-        return crc32('msfr:directory') & 0x7FFFFFFF;
+        return crc32(\MediaServer\ServerConfig::$shmKeyPrefix . 'msfr:directory') & 0x7FFFFFFF;
     }
 
     /**
