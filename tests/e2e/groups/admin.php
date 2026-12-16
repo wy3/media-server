@@ -47,12 +47,15 @@ function admin_api(string $name, array $args = [], string $token = ""): array
     if ($token !== "") {
         $url .= "&token=" . urlencode($token);
     }
-    $ctx = stream_context_create(["http" => ["timeout" => 10, "ignore_errors" => true]]);
-    $raw = @file_get_contents($url, false, $ctx);
-    $status = 0;
-    if (isset($http_response_header[0]) && preg_match("/HTTP\/\S+\s+(\d+)/", $http_response_header[0], $m)) {
-        $status = (int)$m[1];
-    }
+    $ch = curl_init($url);
+    curl_setopt_array($ch, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_TIMEOUT => 10,
+        CURLOPT_HTTPHEADER => ['Connection: close'],
+    ]);
+    $raw = curl_exec($ch);
+    $status = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
     $data = json_decode((string)$raw, true);
     return [$status, is_array($data) ? $data : []];
 }

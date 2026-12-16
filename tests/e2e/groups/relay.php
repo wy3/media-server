@@ -42,8 +42,13 @@ if (!is_file($sample) || filesize($sample) < 1000) {
 echo "  sample: " . filesize($sample) . " bytes\n";
 
 // ── 启动本地源站（独立进程，模拟远端 HTTP-FLV 直播源） ──
-$originCmd = escapeshellarg(PHP_BINARY) . " " . escapeshellarg(E2E_BASE . "/lib/flv_origin.php")
-    . " " . E2E_ORIGIN_PORT . " " . escapeshellarg($sample) . " 8";
+$originCmd = [
+    PHP_BINARY,
+    E2E_BASE . "/lib/flv_origin.php",
+    (string)E2E_ORIGIN_PORT,
+    $sample,
+    "8",
+];
 $originDesc = [1 => ["file", E2E_LOG_DIR . "/origin.log", "w"], 2 => ["file", E2E_LOG_DIR . "/origin.log", "a"]];
 $originProc = proc_open($originCmd, $originDesc, $originPipes);
 if (!is_resource($originProc)) {

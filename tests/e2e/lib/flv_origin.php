@@ -84,20 +84,42 @@ while (true) {
         continue;
     }
     // 头与 tag 分开发送：FlvPublisherStream 读到 header 后会清空缓冲区
+    // 先稍作延迟：relay 收到首个数据块前需完成 control 的异步 publish.req，
+    // 否则早期数据会被 isRegistered() 门控丢弃导致 FLV 解析错位。
+    // 真实直播源从收到请求到开始推流也有建连/鉴权开销，不会瞬间灌数据。
+    usleep(300000);
     $head = "HTTP/1.1 200 OK\r\nContent-Type: video/x-flv\r\nConnection: close\r\n\r\n";
     if (@fwrite($conn, $head . $header) === false) {
         fclose($conn);
         continue;
     }
     $alive = true;
-    foreach ($tags as $tag) {
-        // PreviousTagSize(4) + tag 头(11) + tag 数据，一次发出
-        $packet = pack("N", $tag["size"]) . $tag["body"];
-        if (@fwrite($conn, $packet) === false) {
-            $alive = false;
-            break;
+    // 循环发送同一份 FLV 样本，模拟持续直播源（不因样本结束而断连）。
+    // 每轮从头开始会重新发出 avcC/AAC 序列头，与真实直播源每个 GOP 重发一致。
+    // 时间戳按轮次累加，避免循环边界 DTS 回退（真实直播源时间戳持续递增）。
+    $round = 0;
+    $sampleMs = (int)round($duration * 1000);
+    while ($alive) {
+        foreach ($tags as $tag) {
+            $body = $tag['body'];
+            if ($round > 0 && strlen($body) >= 8) {
+                $ts = (ord($body[4]) << 16) | (ord($body[5]) << 8) | ord($body[6]);
+                $ts |= (ord($body[7]) << 24);
+                $ts += $round * $sampleMs;
+                $body[4] = chr(($ts >> 16) & 0xFF);
+                $body[5] = chr(($ts >> 8) & 0xFF);
+                $body[6] = chr($ts & 0xFF);
+                $body[7] = chr(($ts >> 24) & 0xFF);
+            }
+            // PreviousTagSize(4) + tag 头(11) + tag 数据，一次发出
+            $packet = pack("N", $tag["size"]) . $body;
+            if (@fwrite($conn, $packet) === false) {
+                $alive = false;
+                break;
+            }
+            usleep($intervalUs);
         }
-        usleep($intervalUs);
+        $round++;
     }
     fclose($conn);
 }
