@@ -41,7 +41,7 @@ final class MpegTsDemuxer
     }
 
     /**
-     * @param callable(MediaFrame, int): void|null $handler
+     * @param callable(MediaFrame, int, int): void|null $handler (frame, pts, dts)
      */
     public function setFrameHandler(?callable $handler): void
     {
@@ -65,10 +65,10 @@ final class MpegTsDemuxer
         }
     }
 
-    private function emitFrame(MediaFrame $frame, int $pts): void
+    private function emitFrame(MediaFrame $frame, int $pts, int $dts): void
     {
         if ($this->frameHandler !== null) {
-            ($this->frameHandler)($frame, $pts);
+            ($this->frameHandler)($frame, $pts, $dts);
         } else {
             $this->publisher->feedFrame($frame);
         }
@@ -259,11 +259,12 @@ final class MpegTsDemuxer
         $streamId = ord($pes[3]);
         $headerLen = ord($pes[8] ?? "\x00");
         $payload = substr($pes, 9 + $headerLen);
-        $timestamp = $this->readPts($pes, 0);
+        $pts = $this->readPts($pes, 0);
+        $dts = $this->readDts($pes, 0, $pts);
         if ($pid === $this->videoPid) {
-            $this->handleVideo($payload, $timestamp);
+            $this->handleVideo($payload, $pts, $dts);
         } elseif ($pid === $this->audioPid) {
-            $this->handleAudio($payload, $timestamp);
+            $this->handleAudio($payload, $pts);
         }
     }
 
@@ -276,6 +277,25 @@ final class MpegTsDemuxer
         return (int)(($this->readTimestamp($pes, $offset + 9) * 1000) / 90000);
     }
 
+    /**
+     * 读取 DTS（PES optional header 的 DTS 字段，flags bit2）。
+     * 无 DTS 字段时回退用 PTS（部分流只带 PTS）。
+     */
+    private function readDts(string $pes, int $offset, int $pts): int
+    {
+        $flags = ord($pes[$offset + 7] ?? "\x00");
+        if (($flags & 0x40) === 0 || strlen($pes) < $offset + 18) {
+            return $pts;
+        }
+        $dts90k = $this->readTimestamp($pes, $offset + 14);
+        $dts = (int)(($dts90k * 1000) / 90000);
+        // DTS 回绕保护：PES 头 33bit 时间戳回绕时 DTS 会远小于 PTS
+        if ($dts > $pts + 5000) {
+            return $pts;
+        }
+        return $dts;
+    }
+
     private function readTimestamp(string $data, int $offset): int
     {
         return ((ord($data[$offset]) >> 1 & 0x07) << 30)
@@ -285,7 +305,7 @@ final class MpegTsDemuxer
             | (ord($data[$offset + 4]) >> 1);
     }
 
-    private function handleVideo(string $payload, int $timestamp): void
+    private function handleVideo(string $payload, int $pts, int $dts): void
     {
         $nalus = $this->splitAnnexB($payload);
         foreach ($nalus as $nalu) {
@@ -324,12 +344,15 @@ final class MpegTsDemuxer
                 break;
             }
         }
+        $compositionTime = max(0, $pts - $dts);
         $frameData = chr(($keyFrame ? 0x10 : 0x20) | 0x07)
             . chr(AVCPacket::AVC_PACKET_TYPE_NALU)
-            . "\x00\x00\x00"
+            . chr(($compositionTime >> 16) & 0xff)
+            . chr(($compositionTime >> 8) & 0xff)
+            . chr($compositionTime & 0xff)
             . $body;
-        $frame = new VideoFrame($frameData, $timestamp);
-        $this->emitFrame($frame, $timestamp);
+        $frame = new VideoFrame($frameData, $dts);
+        $this->emitFrame($frame, $pts, $dts);
     }
 
     private function emitAvcSequence(): void
@@ -374,7 +397,7 @@ final class MpegTsDemuxer
                 $this->emitSequence(new AudioFrame($seqPayload, 0)); // 序列头交给调用方去重后立即下发
             }
             $framePayload = chr(0xaf) . chr(AACPacket::AAC_PACKET_TYPE_RAW) . $raw;
-            $this->emitFrame(new AudioFrame($framePayload, $framePts), $framePts);
+            $this->emitFrame(new AudioFrame($framePayload, $framePts), $framePts, $framePts);
             $sampleRate = $sampleRates[$sampleIndex] ?? 48000;
             $framePts += (int)max(1, round(1024 * 1000 / $sampleRate));
             $payload = substr($payload, $frameLen);

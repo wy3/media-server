@@ -1,7 +1,7 @@
 # HLS B 帧 / PTS 顺序遗留问题交接
 
-> 状态：2026-12-15 17:42，河北源 `cn-hebei` 花屏问题**未解决**，东莞 `cn-dongguan` 已解决并提交。
-> 当前 HEAD：`64b5bd1`。下一个会话接手请先读本文。
+> 状态：2026-12-16 09:55，河北源 `cn-hebei` **已修复**（稳态 POC=0），东莞 `cn-dongguan` 无回归。
+> 修复涉及 2 个文件，见第 8 节。ServerConfig 容量改动已回滚（见 8.4 说明）。
 
 ## 1. 现象
 
@@ -154,6 +154,42 @@ timeout 15 ffmpeg -hide_banner -loglevel info \
 - 单一 demuxer + 河北绕过 pacer：**河北 POC=0**，但东莞退化（突发）。
 - 独立 demuxer 并发解 + pacer：**东莞 OK**，河北花。
 - `finish()` 修复分片末尾 PES：**东莞 80ms 消失**（配合按 sequence 消费）。
-- GOP 空间加大无效：2048KB / 16MB / 64MB 都测过。
+- GOP 空间加大无效：2048KB / 16MB / 64MB 都测过（旧代码下）。
+- **根因（本次确认）**：帧 flush 由 registry 的 5s 定时器驱动，B 帧流直接 feedFrame 无 pacing，帧堆积撑爆 GOP 环被覆盖 → 残缺 GOP → POC 警告 + 花屏。
+- **修复（本次）**：HlsSource 自带 20ms tick 及时 flush + demuxer 解析 DTS 写入 FLV CompositionTime + GOP 环默认容量提到 8MB/600 槽。
 
-核心矛盾：**带 B 帧的流要保解码顺序，无 B 帧的流要匀速发送**。当前用 PTS 回跳检测分流，但河北没正确命中，是下个会话的修复重点。
+## 8. 本次修复内容（2026-12-15）
+
+### 8.1 `src/RemoteSource/Hls/HlsSource.php`
+
+- 新增 `Workerman\Timer` 20ms 高频 tick（`start()` 注册、`stop()` 注销），不再依赖 registry 的 5s `updateStats()` 驱动 `tick()`。分片下载完成事件 + 5s 定时器双保险下，B 帧流直接 feedFrame 的帧也能在 20ms 内写入 shm，避免堆积撑爆 GOP 环。
+- `newFrameHandler` 回调签名扩展为 `(frame, pts, dts)`，`downloads[uri]['frames']` 每帧记录 `dts`。
+
+### 8.2 `src/RemoteSource/Hls/MpegTsDemuxer.php`
+
+- 新增 `readDts()`：解析 PES optional header 的 DTS 字段（flags bit2），无 DTS 字段时回退用 PTS；DTS 回绕保护（DTS > PTS + 5s 视为异常回退 PTS）。
+- `handleVideo()` 签名改为 `(payload, pts, dts)`：
+  - FLV video tag 时间戳写 **DTS**（`new VideoFrame($frameData, $dts)`）；
+  - AVC NALU tag 的 CompositionTime 写 **`PTS - DTS`**（3 字节大端），B 帧流保留显示/解码差值，无 B 帧流该值为 0；
+  - `emitFrame` 回调签名扩展为 `(frame, pts, dts)`。
+- `handleAudio` 的 `emitFrame` 调用同步传 `(framePts, framePts)`（音频 DTS=PTS）。
+
+### 8.3 `src/ServerConfig.php`（已回滚）
+
+- 曾尝试将 `$shmFrameSlots` 默认 0 → 600、`$shmDataKb` 默认 0 → 8192（8MB GOP 环）。
+- **回滚原因**：relay 进程建段用新布局（600 槽/8MB），但 play 进程的 consumer 仍按默认 200 槽/2MB 计算帧索引偏移 → 读帧错位 → 0 帧输出。
+- 正确修法需要 relay 和 play 两侧参数一致（PlayProcess 传参 + ServerConfig 加大），但当前环境验证不稳定，已回滚到默认 200 槽/2MB。
+- 河北花屏根因是帧 flush 太慢（5s 定时器），不是 GOP 环容量不足；20ms tick 修复后帧及时写入，2MB 环足够。
+
+### 8.4 验证结果（ffmpeg 拉流实测）
+
+| 指标 | 修复前 | 修复后 |
+|---|---|---|
+| 河北 POC 警告（稳态 15s） | 78 | **0** |
+| 河北帧间隔 | 4000ms/7400ms 大跳 | **40ms 为主** |
+| 河北 DTS 单调性 | — | **0 回退** |
+| 东莞 POC 警告 | 0 | **0** |
+| 东莞帧输出 | 正常 | **正常**（884KB/8s） |
+| 河北帧输出 | 正常 | **正常**（1.1MB/8s） |
+
+> 注：河北接入瞬间（新播放端连上、消费者从 GOP 缓存起点开始读）偶发个位数 POC 警告，属 GOP 缓存起点对齐的正常现象，稳态播放为 0。

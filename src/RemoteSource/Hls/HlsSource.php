@@ -9,6 +9,7 @@ use MediaServer\MediaReader\VideoFrame;
 use MediaServer\RemoteSource\Common\AsyncHttpClient;
 use MediaServer\RemoteSource\Common\RelayPacer;
 use MediaServer\RemoteSource\Common\RemoteRelayPublisher;
+use Workerman\Timer;
 
 /**
  * HLS 拉流配置实例：m3u8 解析 + TS 分片下载 + TS 解复用。
@@ -26,6 +27,7 @@ final class HlsSource extends EventEmitter
     private string $proxy = '';
     private ?MpegTsDemuxer $demuxer = null;
     private string $sourceId = '';
+    private int $tickTimer = 0;
     private float $nextRefreshAt = 0;
     private float $nextPumpAt = 0;
     /** @var int 上次 m3u8 的 MEDIA-SEQUENCE，用于判断是否真的有新分片 */
@@ -44,7 +46,7 @@ final class HlsSource extends EventEmitter
     private array $currentSegments = [];
     /** @var list<string> 待解复用的分片 uri（按播放顺序） */
     private array $pendingDemux = [];
-    /** @var array<string, array{client:?AsyncHttpClient,data:string,demuxer:?MpegTsDemuxer,frames:list<array{frame:\MediaServer\MediaReader\MediaFrame,pts:int}>,sequence:int,done:bool,failed:bool,attempts:int}> uri => 下载状态 */
+    /** @var array<string, array{client:?AsyncHttpClient,data:string,demuxer:?MpegTsDemuxer,frames:list<array{frame:\MediaServer\MediaReader\MediaFrame,pts:int,dts:int}>,sequence:int,done:bool,failed:bool,attempts:int}> uri => 下载状态 */
     private array $downloads = [];
 
     /** 并行预取分片数：并发下载到内存，按 m3u8 序号顺序解复用 */
@@ -98,6 +100,12 @@ final class HlsSource extends EventEmitter
         $this->demuxer->setSequenceHandler($this->newSequenceHandler());
         RelayPacer::instance()->register($this->sourceId, $this->publisher);
         $this->nextRefreshAt = microtime(true) + 1.0;
+        // 高频 tick：分片下载完成事件与 registry 的 5s 定时器都可能不及时，
+        // 直接 feedFrame 的 B 帧流若帧堆积数秒会撑爆 shm GOP 环（帧被覆盖 → 花屏）。
+        // 20ms 粒度及时 flushReadySegments，保证帧按解码顺序尽快写入。
+        $this->tickTimer = Timer::add(0.02, function (): void {
+            $this->tick();
+        });
         $this->fetchPlaylist();
     }
 
@@ -119,14 +127,15 @@ final class HlsSource extends EventEmitter
 
     /**
      * 分片帧回调：帧先攒在该分片自己的缓冲，flush 时按 playlist 顺序送入 pacer。
+     * @param callable(MediaFrame, int, int): void $frameHandler (frame, pts, dts)
      */
     private function newFrameHandler(string $uri): callable
     {
-        return function (\MediaServer\MediaReader\MediaFrame $frame, int $pts) use ($uri): void {
+        return function (\MediaServer\MediaReader\MediaFrame $frame, int $pts, int $dts) use ($uri): void {
             if (!isset($this->downloads[$uri])) {
                 return;
             }
-            $this->downloads[$uri]['frames'][] = ['frame' => $frame, 'pts' => $pts];
+            $this->downloads[$uri]['frames'][] = ['frame' => $frame, 'pts' => $pts, 'dts' => $dts];
             if (!$this->reportedRunning) {
                 $this->reportedRunning = true;
                 $this->publisher->status('RUNNING', 'frames flowing');
@@ -140,6 +149,10 @@ final class HlsSource extends EventEmitter
             return;
         }
         $this->stopped = true;
+        if ($this->tickTimer > 0) {
+            Timer::del($this->tickTimer);
+            $this->tickTimer = 0;
+        }
         $this->playlistClient?->close();
         foreach ($this->downloads as $state) {
             $state['client']?->close();
@@ -403,8 +416,10 @@ final class HlsSource extends EventEmitter
             }
             foreach ($state['frames'] as $item) {
                 if ($hasReorder) {
+                    // B 帧流：帧已带 DTS 时间戳（FLV Tag 时间戳 = DTS），按解码顺序直接喂。
                     $this->publisher->feedFrame($item['frame']);
                 } else {
+                    // 无 B 帧：DTS=PTS，交给 pacer 按 PTS 匀速发。
                     RelayPacer::instance()->enqueue($this->sourceId, $item['frame'], $item['pts']);
                 }
             }
