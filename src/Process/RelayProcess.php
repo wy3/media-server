@@ -32,6 +32,7 @@ final class RelayProcess
                 ServerConfig::$shmFrameSlots,
                 ServerConfig::$shmDataKb
             );
+            MediaServer::enableConnectionTimers();
             MediaServer::setRegistryClient(new StreamRegistryClient($registryAddr, 'relay'));
             MediaServer::enableConnectionTimers();
             RecorderManager::$enabled = false;

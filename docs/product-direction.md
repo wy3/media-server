@@ -68,7 +68,7 @@ flowchart LR
 | 2 | 远端源管理 + HTTP-FLV / RTMP 接入 | 核心功能可用，完成转播与录像闭环 |
 | 3 | HLS 接入与 m3u 批量导入 | 覆盖 CDN 直播源与批量频道场景 |
 | 4 | 电视组播接入 | 覆盖 IPTV 网络场景 |
-| 5 | RTSP 摄像头接入 | 覆盖安防设备场景 |
+| 5 | RTSP 摄像头接入 | 覆盖安防设备场景，详见 [rtsp-ingest-design.md](./rtsp-ingest-design.md) |
 
 阶段 1 与阶段 2 是首个可交付版本。后续阶段每增加一个协议，只需实现接入模块，管理、转播、录像与回放部分不变。
 
@@ -83,4 +83,4 @@ flowchart LR
 
 ## 7. 相关文档
 
-远端源各协议的技术方案见 [remote-source-ingest.md](./remote-source-ingest.md)。
+远端源各协议的技术方案见 [remote-source-ingest.md](./remote-source-ingest.md)；RTSP 接入的详细设计见 [rtsp-ingest-design.md](./rtsp-ingest-design.md)。

@@ -64,6 +64,7 @@ function submit(): void {
             <option value="http-flv">HTTP-FLV</option>
             <option value="ws-flv">WS-FLV</option>
             <option value="hls">HLS</option>
+            <option value="rtsp">RTSP</option>
           </select>
         </label>
         <label class="field">

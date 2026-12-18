@@ -64,21 +64,33 @@ final class RemoteRelayPublisher extends EventEmitter implements PublishStreamIn
     private bool $registered = false;
     private bool $closed = false;
     private bool $started = false;
-    private bool $statsRateInit = false;
-    private int $statsWindowBytes = 0;
     private float $statsWindowTime = 0;
+    /** @var list<array{bytes:int,frames:int,time:float}> 码率采样窗口（每个点来自一次 updateDataStats） */
+    private array $rateSamples = [];
+    /** 码率窗口时长（秒）：覆盖多个 5 秒采样，避免瞬时无帧导致码率跌到 0 */
+    private const RATE_WINDOW_SEC = 30.0;
+    /** @var bool HLS 分片下载的 PTS 在分片边界会跳变，用实际喂帧节奏统计帧率更准 */
+    private bool $fpsByFrameCount = false;
 
     public function __construct(
         private readonly string $sourceId,
         private readonly string $path,
         private readonly int $epoch,
         private readonly string $audioPolicy,
-        /** @var array<string, mixed> */
+        /** @var array<string, mixed> $streamInfo */
         private readonly array $streamInfo = []
     ) {
         $this->id = generateNewSessionID();
         $this->startTimestamp = timestamp();
         $this->statsWindowTime = microtime(true);
+        // 以对象创建时刻的 0 字节作为基线：首个 5 秒窗口就能算出码率，
+        // 否则首窗内 first==current，码率显示 0（流刚启动时页面看到 0）。
+        $this->rateSamples[] = ['bytes' => 0, 'frames' => 0, 'time' => $this->statsWindowTime];
+    }
+
+    public function setFpsByFrameCount(bool $enabled): void
+    {
+        $this->fpsByFrameCount = $enabled;
     }
 
     public function onStatus(callable $fn): void
@@ -166,8 +178,11 @@ final class RemoteRelayPublisher extends EventEmitter implements PublishStreamIn
         }
         $this->started = true;
         $this->trackFrame($frame);
-        if ($frame instanceof VideoFrame && !$this->isSequenceFrame($frame)) {
-            $this->trackFps($frame->timestamp);
+        if ($frame instanceof VideoFrame) {
+            $this->videoCount++;
+            if (!$this->isSequenceFrame($frame)) {
+                $this->trackFps($frame->timestamp);
+            }
         }
         $this->emit('on_frame', [$frame, $this]);
         if ($frame instanceof VideoFrame) {
@@ -241,16 +256,31 @@ final class RemoteRelayPublisher extends EventEmitter implements PublishStreamIn
         if ($elapsed <= 0) {
             return;
         }
-        $instantRate = ($this->bytesRead - $this->statsWindowBytes) * 8 / $elapsed;
-        // HLS 按分片下载，瞬时速率会在「下载中/下载间隔」之间跳变到 0，
-        // 不可信。用指数滑动平均平滑，且窗口天然覆盖多个分片周期。
-        if ($this->statsRateInit) {
-            $this->bytesReadRate = $this->bytesReadRate * 0.75 + $instantRate * 0.25;
-        } else {
-            $this->bytesReadRate = $instantRate;
-            $this->statsRateInit = true;
+        // 记录本次采样的累计字节；用 30 秒窗口的首尾差算平均码率。
+        // 单看 5 秒瞬时值会因「无新帧窗口」跌到 0，或 HLS 突发下载冲到几 Mbps。
+        $this->rateSamples[] = ['bytes' => $this->bytesRead, 'frames' => $this->videoCount, 'time' => $now];
+        while (count($this->rateSamples) > 1
+            && $now - $this->rateSamples[0]['time'] > self::RATE_WINDOW_SEC) {
+            array_shift($this->rateSamples);
         }
-        $this->statsWindowBytes = $this->bytesRead;
+        $first = $this->rateSamples[0];
+        $span = $now - $first['time'];
+        if ($span > 0) {
+            $this->bytesReadRate = ($this->bytesRead - $first['bytes']) * 8 / $span;
+            // HLS 的分片 PTS 在分片边界跳变，相邻差中位数会把 25fps 误算成 1fps；
+            // 这类源改用窗口内实际喂帧数/时间统计。RTSP 的 RTP 包突发到达，
+            // 喂帧节奏不等于播放节奏，仍沿用 PTS 法。
+            if ($this->fpsByFrameCount) {
+                $frameDelta = $this->videoCount - $first['frames'];
+                if ($frameDelta > 0 && $span >= 4.0) {
+                    $fps = (int)round($frameDelta / $span);
+                    if ($fps >= 1 && $fps <= 240) {
+                        $this->videoFps = $fps;
+                        $this->videoFpsCountPending = false;
+                    }
+                }
+            }
+        }
         $this->statsWindowTime = $now;
     }
 
@@ -263,6 +293,7 @@ final class RemoteRelayPublisher extends EventEmitter implements PublishStreamIn
             'videoWidth' => $this->videoWidth,
             'videoHeight' => $this->videoHeight,
             'videoFps' => $this->videoFps,
+            'videoCount' => $this->videoCount,
         ];
     }
 

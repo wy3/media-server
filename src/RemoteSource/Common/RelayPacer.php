@@ -180,7 +180,8 @@ final class RelayPacer
         }
 
         // PTS 回跳（VOD loop / discontinuity）：重置基准，避免等待过期时间线
-        if ($first['pts'] + self::CATCHUP_MS * 1000 < $src['lastPts']) {
+        // CATCHUP_MS 与 pts 同为毫秒单位，直接比较，不能再乘 1000。
+        if ($first['pts'] + self::CATCHUP_MS < $src['lastPts']) {
             $src['basePts'] = $first['pts'];
             $src['baseWall'] = $now;
             $src['lastPts'] = $first['pts'];
@@ -191,7 +192,7 @@ final class RelayPacer
         // 注意必须对比 lastPts（上一已播帧），不能对比 basePts：正常播放时
         // basePts 固定在锚点，队首会随时间自然超前 basePts 超过阈值，若对比 basePts
         // 会每 tick 误重锚定，退化成每 tick 只喂 1 帧。
-        if ($first['pts'] > $src['lastPts'] + self::CATCHUP_MS * 1000) {
+        if ($first['pts'] > $src['lastPts'] + self::CATCHUP_MS) {
             $src['basePts'] = $first['pts'];
             $src['baseWall'] = $now;
             $src['lastPts'] = $first['pts'];

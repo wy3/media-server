@@ -7,6 +7,7 @@ namespace MediaServer\RemoteSource\Common;
 use Evenement\EventEmitter;
 use MediaServer\RemoteSource\Hls\HlsSource;
 use MediaServer\RemoteSource\HttpFlv\HttpFlvSource;
+use MediaServer\RemoteSource\Rtsp\RtspSource;
 use MediaServer\RemoteSource\WsFlv\WsFlvSource;
 use Workerman\Timer;
 
@@ -120,7 +121,7 @@ final class RemoteSourceRegistry extends EventEmitter
     /**
      * @param array<string, mixed> $task
      */
-    private function createInstance(string $type, array $task): HttpFlvSource|HlsSource|WsFlvSource|null
+    private function createInstance(string $type, array $task): HttpFlvSource|HlsSource|WsFlvSource|RtspSource|null
     {
         if ($type === 'http-flv') {
             return new HttpFlvSource($task);
@@ -131,11 +132,14 @@ final class RemoteSourceRegistry extends EventEmitter
         if ($type === 'hls') {
             return new HlsSource($task);
         }
+        if ($type === 'rtsp') {
+            return new RtspSource($task);
+        }
         return null;
     }
 
     /**
-     * @param HttpFlvSource|HlsSource|WsFlvSource $instance
+     * @param HttpFlvSource|HlsSource|WsFlvSource|RtspSource $instance
      * @param array<string, mixed> $task
      */
     private function bindInstance(string $id, int $epoch, $instance, array $task): void

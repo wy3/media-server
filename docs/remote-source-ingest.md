@@ -149,14 +149,16 @@ flowchart LR
 
 **典型场景**：IP 摄像头、安防摄像机、NVR 输出。
 
+详细设计见 [rtsp-ingest-design.md](./rtsp-ingest-design.md)，以下为摘要。
+
 **协议流程**：
 
-1. 发送 `OPTIONS` 获取支持的方法
+1. 建立 TCP 连接，发送 `OPTIONS` 获取支持的方法
 2. 发送 `DESCRIBE` 获取 SDP，确定音视频轨道与编码
-3. 按轨道发送 `SETUP`，建立 RTP/RTCP 通道，可能使用 TCP 交织模式
+3. 按轨道发送 `SETUP`，建立 RTP/RTCP 通道（interleaved TCP 模式）
 4. 发送 `PLAY` 开始传输
-5. 接收 RTP 包，按序号重组，还原为音视频帧
-6. 周期性发送心跳保持会话
+5. 接收交织 RTP 包，按负载类型解包，还原为音视频帧
+6. 周期性发送 `GET_PARAMETER` 心跳保持会话
 
 **可复用代码**：H.264/H.265 帧解析、`FlvPublisherStream`、注册与发布链路。
 
@@ -165,11 +167,11 @@ flowchart LR
 - RTSP 信令客户端，包含 SDP 解析与 Digest 认证
 - RTP 解包：FU-A 分片重组、STAP-A 聚合拆分、序号与丢包处理
 - Annex-B 起始码转换为 AVCC 长度前缀
-- AAC 的 ADTS 头转换为 AAC sequence header 与 raw 帧
+- AAC 的 AU 序列剥离与 AAC sequence header 构造
 
-**编码与限制**：摄像头音频常见 G.711（PCMU / PCMA），现有录像与浏览器播放流程只支持 AAC。不转码时采用以下策略：优先在摄像头侧配置为 AAC；否则按 `audioPolicy` 只取视频并明确提示无音频。加密流与条件接收不在范围内。
+**编码与限制**：首版支持 H.264 + AAC。摄像头音频常见 G.711（PCMU / PCMA），现有录像与浏览器播放流程只支持 AAC；不转码时按 `audioPolicy` 处理：策略为 `use` 时启动阶段报错并提示，策略为 `ignore` 时只取视频。H.265、UDP 传输、加密流不在首版范围。
 
-**工作量**：大。信令、RTP 解包、格式转换均为新增内容。
+**工作量**：大。信令、RTP 解包、格式转换均为新增内容，但帧接入与发布链路完全复用。
 
 ### 4.4 HLS
 

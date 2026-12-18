@@ -76,7 +76,7 @@ export interface Settings {
 export interface RelaySource {
   id: string
   name: string
-  type: 'http-flv' | 'ws-flv' | 'hls'
+  type: 'http-flv' | 'ws-flv' | 'hls' | 'rtsp'
   url: string
   localPath: string
   autoStart: boolean

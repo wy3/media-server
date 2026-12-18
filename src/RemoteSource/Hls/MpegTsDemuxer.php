@@ -4,12 +4,7 @@ declare(strict_types=1);
 
 namespace MediaServer\RemoteSource\Hls;
 
-use MediaServer\MediaReader\AACPacket;
-use MediaServer\MediaReader\AudioFrame;
-use MediaServer\MediaReader\AVCPacket;
-use MediaServer\MediaReader\MediaFrame;
-use MediaServer\MediaReader\VideoFrame;
-use MediaServer\RemoteSource\Common\RemoteRelayPublisher;
+use MediaServer\RemoteSource\Common\CodecConverter;
 use MediaServer\Utils\BinaryStream;
 
 /**
@@ -31,12 +26,30 @@ final class MpegTsDemuxer
     private int $videoSeq = 0;
     private bool $hasSequence = false;
 
+    /** @var string|null HEVC VPS NALU */
+    private ?string $vps = null;
+
+    /** @var string|null HEVC SPS NALU */
+    private ?string $hevcSps = null;
+
+    /** @var string|null HEVC PPS NALU */
+    private ?string $hevcPps = null;
+
+    /** @var bool 是否已下发过 HEVC 序列头 */
+    private bool $hasHevcSequence = false;
+
+    /** @var int HEVC 视频 PID */
+    private int $hevcPid = 0;
+
+    /** @var string|null HEVC 序列头 hvcC（来自 PMT descriptor 或 NALU 组装） */
+    private ?string $hevcSeq = null;
+
     /** @var callable(MediaFrame, int): void|null 首版 HLS pacing 用；null 时直接喂 publisher */
     private $frameHandler = null;
     /** @var callable(MediaFrame): void|null 序列头帧（SPS/PPS/AAC config）单独回调，由调用方去重后立即发送 */
     private $sequenceHandler = null;
 
-    public function __construct(private readonly RemoteRelayPublisher $publisher)
+    public function __construct(private readonly \MediaServer\RemoteSource\Common\RemoteRelayPublisher $publisher)
     {
     }
 
@@ -56,7 +69,7 @@ final class MpegTsDemuxer
         $this->sequenceHandler = $handler;
     }
 
-    private function emitSequence(MediaFrame $frame): void
+    private function emitSequence(\MediaServer\MediaReader\MediaFrame $frame): void
     {
         if ($this->sequenceHandler !== null) {
             ($this->sequenceHandler)($frame);
@@ -65,7 +78,7 @@ final class MpegTsDemuxer
         }
     }
 
-    private function emitFrame(MediaFrame $frame, int $pts, int $dts): void
+    private function emitFrame(\MediaServer\MediaReader\MediaFrame $frame, int $pts, int $dts): void
     {
         if ($this->frameHandler !== null) {
             ($this->frameHandler)($frame, $pts, $dts);
@@ -131,13 +144,13 @@ final class MpegTsDemuxer
             $this->parsePat($payload);
             return;
         }
-        if ($this->videoPid === 0 && $this->audioPid === 0) {
+        if ($this->videoPid === 0 && $this->audioPid === 0 && $this->hevcPid === 0) {
             if ($pid === $this->pmtPid) {
                 $this->parsePmt($payload);
             }
             return;
         }
-        if ($pid !== $this->videoPid && $pid !== $this->audioPid) {
+        if ($pid !== $this->videoPid && $pid !== $this->hevcPid && $pid !== $this->audioPid) {
             return;
         }
         if ($payloadStart) {
@@ -199,12 +212,16 @@ final class MpegTsDemuxer
             }
             if ($type === 0x1b && $this->videoPid === 0) {
                 $this->videoPid = $esPid;
+            } elseif ($type === 0x24 && $this->hevcPid === 0) {
+                $this->hevcPid = $esPid;
             } elseif (($type === 0x0f || $type === 0x11) && $this->audioPid === 0) {
                 $this->audioPid = $esPid;
             }
             $esInfo = substr($payload, $offset + 5, $esLen);
             if ($type === 0x1b && $this->sps === null) {
                 $this->parseAvcDescriptor($esInfo);
+            } elseif ($type === 0x24 && $this->hevcSeq === null) {
+                $this->parseHevcDescriptor($esInfo);
             }
             $offset += 5 + $esLen;
             // 循环可能把尾部 CRC 当成一条 ES；PID 0x1fff 是空包，直接结束。
@@ -242,13 +259,42 @@ final class MpegTsDemuxer
     }
 
     /**
+     * 从 PMT 的 HEVC_video_descriptor (0x38) 里提取 hvcC，直接构造序列头帧。
+     *
+     * HEVC descriptor 布局与 AVC descriptor 同构：
+     * [configurationVersion=1][profile][compat][level][lengthSize...][numArrays][数组...]
+     */
+    private function parseHevcDescriptor(string $esInfo): void
+    {
+        $p = 0;
+        while ($p + 2 <= strlen($esInfo)) {
+            $tag = ord($esInfo[$p]);
+            $len = ord($esInfo[$p + 1]);
+            $p += 2;
+            if ($p + $len > strlen($esInfo)) {
+                return;
+            }
+            $body = substr($esInfo, $p, $len);
+            $p += $len;
+            if ($tag !== 0x38 || $len < 23) {
+                continue;
+            }
+            if (ord($body[0]) !== 1) {
+                continue;
+            }
+            $this->hasHevcSequence = true;
+            $this->emitSequence(CodecConverter::buildHevcSequenceFrame($body));
+            return;
+        }
+    }
+
+    /**
      * 直接把 avcC 包装成 FLV AVC sequence header 帧。
      */
     private function emitSequenceFromAvcc(string $avcc): void
     {
-        $data = chr(0x17) . chr(AVCPacket::AVC_PACKET_TYPE_SEQUENCE_HEADER) . "\x00\x00\x00" . $avcc;
         $this->hasSequence = true;
-        $this->emitSequence(new VideoFrame($data, 0));
+        $this->emitSequence(CodecConverter::sequenceFrameFromAvcC($avcc));
     }
 
     private function handlePes(int $pid, string $pes): void
@@ -263,6 +309,12 @@ final class MpegTsDemuxer
         $dts = $this->readDts($pes, 0, $pts);
         if ($pid === $this->videoPid) {
             $this->handleVideo($payload, $pts, $dts);
+        } elseif ($pid === $this->hevcPid) {
+            $this->handleHevcVideo(
+                CodecConverter::splitAnnexB($payload),
+                $pts,
+                $dts
+            );
         } elseif ($pid === $this->audioPid) {
             $this->handleAudio($payload, $pts);
         }
@@ -298,6 +350,10 @@ final class MpegTsDemuxer
 
     private function readTimestamp(string $data, int $offset): int
     {
+        // PTS 33bit 布局：byte0 高 3 位 + byte1 全 8 位 + byte2 高 7 位
+        // + byte3 全 8 位 + byte4 高 7 位。marker bit 在 byte0/2/4 的最低位，
+        // byte3 没有 marker，不能右移——右移会把 40ms 帧间隔算成 20ms，
+        // pacer 时间轴随之错乱，HLS 只剩约 1fps。
         return ((ord($data[$offset]) >> 1 & 0x07) << 30)
             | (ord($data[$offset + 1]) << 22)
             | ((ord($data[$offset + 2]) >> 1) << 15)
@@ -307,7 +363,14 @@ final class MpegTsDemuxer
 
     private function handleVideo(string $payload, int $pts, int $dts): void
     {
-        $nalus = $this->splitAnnexB($payload);
+        // 本方法只在 PMT stream_type=0x1b（H.264）时被调用，编码已由 PMT 确定。
+        // 不能再用 NALU 首字节猜 HEVC：H.264 的 type=1（首字节 0x41/0x61）
+        // 右移 1 位恰好落在 HEVC 的 VPS/SPS/PPS 区间 32-34，会把整路 H.264
+        // 误判成 HEVC 解包，只剩约 1fps 的残帧。
+        $nalus = CodecConverter::splitAnnexB($payload);
+        if ($nalus === []) {
+            return;
+        }
         foreach ($nalus as $nalu) {
             $type = ord($nalu[0]) & 0x1f;
             if ($type === 7) {
@@ -325,33 +388,64 @@ final class MpegTsDemuxer
         if ($this->sps === null && !$this->hasSequence) {
             return;
         }
-        $body = '';
-        foreach ($nalus as $nalu) {
-            $type = ord($nalu[0]) & 0x1f;
-            if ($type === 7 || $type === 8 || $type === 9) {
-                continue;
-            }
-            $body .= pack('N', strlen($nalu)) . $nalu;
-        }
-        if ($body === '') {
+        $frame = CodecConverter::buildAvcNaluFrame($nalus, $pts, $dts);
+        if ($frame === null) {
             return;
         }
-        // FLV video tag 首字节：frameType=1(IDR)/2, codec=7(AVC)
-        $keyFrame = false;
+        $this->emitFrame($frame, $pts, $dts);
+    }
+
+    /**
+     * 判断 NALU 列表是否为 HEVC（首字节高 6 位 type 落在 HEVC 范围）。
+     *
+     * HEVC NALU 头 2 字节：forbidden_zero_bit(1) + nal_unit_type(6) + nuh_layer_id(6) + nuh_temporal_id_plus1(3)。
+     * type 在前两字节的高 7 位，与 H.264（单字节低 5 位）完全不同。
+     * 判定用 HEVC 特有的类型区间（32-34 为 VPS/SPS/PPS，19-21 为 IDR/CRA），
+     * 不用 0-40 的宽区间——H.264 的 type 5(IDR)/7(SPS)/8(PPS) 会撞进 0-40。
+     *
+     * @param list<string> $nalus
+     */
+    private function isHevcNalus(array $nalus): bool
+    {
         foreach ($nalus as $nalu) {
-            if ((ord($nalu[0]) & 0x1f) === 5) { // IDR
-                $keyFrame = true;
-                break;
+            $type = (ord($nalu[0]) >> 1) & 0x3F;
+            if ($type >= 32 && $type <= 34) {
+                return true;
             }
         }
-        $compositionTime = max(0, $pts - $dts);
-        $frameData = chr(($keyFrame ? 0x10 : 0x20) | 0x07)
-            . chr(AVCPacket::AVC_PACKET_TYPE_NALU)
-            . chr(($compositionTime >> 16) & 0xff)
-            . chr(($compositionTime >> 8) & 0xff)
-            . chr($compositionTime & 0xff)
-            . $body;
-        $frame = new VideoFrame($frameData, $dts);
+        return false;
+    }
+
+    /**
+     * HEVC 视频帧处理：VPS/SPS/PPS 缓存 + 序列头下发 + 帧封装。
+     *
+     * @param list<string> $nalus
+     */
+    private function handleHevcVideo(array $nalus, int $pts, int $dts): void
+    {
+        foreach ($nalus as $nalu) {
+            $type = (ord($nalu[0]) >> 1) & 0x3F;
+            if ($type === 32 && $this->vps === null) {
+                $this->vps = $nalu;
+            } elseif ($type === 33 && $this->hevcSps === null) {
+                $this->hevcSps = $nalu;
+            } elseif ($type === 34 && $this->hevcPps === null) {
+                $this->hevcPps = $nalu;
+            }
+        }
+        if ($this->vps !== null && $this->hevcSps !== null && $this->hevcPps !== null && !$this->hasHevcSequence) {
+            $this->hasHevcSequence = true;
+            $this->emitSequence(CodecConverter::buildHevcSequenceFrame(
+                CodecConverter::buildHvcC($this->vps, $this->hevcSps, $this->hevcPps)
+            ));
+        }
+        if (!$this->hasHevcSequence && $this->hevcSps === null && $this->hevcPps === null) {
+            return;
+        }
+        $frame = CodecConverter::buildHevcNaluFrame($nalus, $pts, $dts);
+        if ($frame === null) {
+            return;
+        }
         $this->emitFrame($frame, $pts, $dts);
     }
 
@@ -360,83 +454,27 @@ final class MpegTsDemuxer
         if ($this->sps === null || $this->pps === null) {
             return;
         }
-        $sps = $this->sps['data'];
-        $pps = $this->pps['data'];
-        $avcc = chr(1) . chr(ord($sps[1])) . chr(ord($sps[2])) . chr(ord($sps[3])) . "\xff"
-            . chr(0xe1) . pack('n', strlen($sps)) . $sps
-            . chr(1) . pack('n', strlen($pps)) . $pps;
-        $data = chr(0x17) . chr(AVCPacket::AVC_PACKET_TYPE_SEQUENCE_HEADER) . "\x00\x00\x00" . $avcc;
+            $this->hasSequence = true;
         // 序列头不参与 pacing，立即下发
-        $this->emitSequence(new VideoFrame($data, 0));
+            $this->emitSequence(CodecConverter::buildAvcSequenceFrame($this->sps['data'], $this->pps['data']));
     }
 
     private function handleAudio(string $payload, int $timestamp): void
     {
-        $sampleRates = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350];
+            $frames = CodecConverter::stripAdts($payload);
+            if ($frames === []) {
+                return;
+            }
         $framePts = $timestamp;
-        while ($payload !== '') {
-            $sync = ord($payload[0]);
-            if ($sync !== 0xff || (ord($payload[1]) & 0xf0) !== 0xf0) {
-                return;
-            }
-            $protection = ord($payload[1]) & 0x01;
-            $layer = (ord($payload[1]) >> 1) & 0x03;
-            $profile = ((ord($payload[2]) >> 6) & 0x03) + 1;
-            $sampleIndex = (ord($payload[2]) >> 2) & 0x0f;
-            $channel = ((ord($payload[2]) & 0x01) << 2) | ((ord($payload[3]) >> 6) & 0x03);
-            $headerLen = $protection === 1 ? 7 : 9;
-            $frameLen = (((ord($payload[3]) & 0x03) << 11) | (ord($payload[4]) << 3) | (ord($payload[5]) >> 5));
-            if ($frameLen <= $headerLen || strlen($payload) < $frameLen) {
-                return;
-            }
-            $raw = substr($payload, $headerLen, $frameLen - $headerLen);
+            foreach ($frames as $item) {
             if ($this->audioConfig === '') {
-                $this->audioConfig = chr(($profile << 3) | ($sampleIndex >> 1))
-                    . chr((($sampleIndex & 1) << 7) | ($channel << 3));
-                $seqPayload = chr(0xaf) . chr(AACPacket::AAC_PACKET_TYPE_SEQUENCE_HEADER) . $this->audioConfig;
-                $this->emitSequence(new AudioFrame($seqPayload, 0)); // 序列头交给调用方去重后立即下发
+                    $this->audioConfig = (string)$item['raw'];
+                    $this->emitSequence(CodecConverter::buildAacSequenceFrame($item['raw'], $item['header']));
             }
-            $framePayload = chr(0xaf) . chr(AACPacket::AAC_PACKET_TYPE_RAW) . $raw;
-            $this->emitFrame(new AudioFrame($framePayload, $framePts), $framePts, $framePts);
-            $sampleRate = $sampleRates[$sampleIndex] ?? 48000;
+                $this->emitFrame(CodecConverter::buildAacRawFrame($item['raw'], $framePts), $framePts, $framePts);
+                $sampleRate = $item['sampleRate'] > 0 ? $item['sampleRate'] : 48000;
             $framePts += (int)max(1, round(1024 * 1000 / $sampleRate));
-            $payload = substr($payload, $frameLen);
         }
-    }
-
-    /**
-     * @return list<string>
-     */
-    private function splitAnnexB(string $data): array
-    {
-        $out = [];
-        $len = strlen($data);
-
-        // 先收集所有起始码位置，相邻起始码之间即为一个 NALU。
-        // 不能用「跳过起始码后从 NALU 数据里再找下一个起始码」的写法：
-        // 那会把紧跟在 AUD 后面的 SPS/PPS 当成普通数据跳过。
-        $starts = [];
-        $i = 0;
-        while ($i + 3 <= $len) {
-            if (substr($data, $i, 4) === "\x00\x00\x00\x01") {
-                $starts[] = ['code' => $i, 'nalu' => $i + 4];
-                $i += 4;
-            } elseif (substr($data, $i, 3) === "\x00\x00\x01") {
-                $starts[] = ['code' => $i, 'nalu' => $i + 3];
-                $i += 3;
-            } else {
-                $i++;
-            }
-        }
-        foreach ($starts as $k => $info) {
-            $start = $info['nalu'];
-            $end = isset($starts[$k + 1]) ? $starts[$k + 1]['code'] : $len;
-            $nalu = rtrim(substr($data, $start, $end - $start), "\x00");
-            if ($nalu !== '') {
-                $out[] = $nalu;
-            }
-        }
-        return $out;
     }
 }
 

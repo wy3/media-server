@@ -110,6 +110,7 @@ final class RelaySourceManager
                 'videoWidth' => $runtime['videoWidth'] ?? 0,
                 'videoHeight' => $runtime['videoHeight'] ?? 0,
                 'videoFps' => $runtime['videoFps'] ?? 0,
+                'videoCount' => $runtime['videoCount'] ?? 0,
             ];
         }
         return $out;
@@ -143,15 +144,15 @@ final class RelaySourceManager
         if ($id === '' || $name === '' || $url === '' || $localPath === '') {
             return ['ok' => false, 'reason' => 'missing required fields'];
         }
-        if (!in_array($type, ['http-flv', 'ws-flv', 'hls'], true)) {
+        if (!in_array($type, ['http-flv', 'ws-flv', 'hls', 'rtsp'], true)) {
             return ['ok' => false, 'reason' => 'unsupported type'];
         }
         if (!str_starts_with($localPath, '/')) {
             return ['ok' => false, 'reason' => 'localPath must start with /'];
         }
         $scheme = parse_url($url, PHP_URL_SCHEME);
-        if (!in_array($scheme, ['http', 'https', 'ws', 'wss'], true)) {
-            return ['ok' => false, 'reason' => 'url must be http/https/ws/wss'];
+        if (!in_array($scheme, ['http', 'https', 'ws', 'wss', 'rtsp'], true)) {
+            return ['ok' => false, 'reason' => 'url must be http/https/ws/wss/rtsp'];
         }
         $audioPolicy = (string)($payload['audioPolicy'] ?? 'use');
         if (!in_array($audioPolicy, ['use', 'ignore'], true)) {
@@ -398,6 +399,7 @@ final class RelaySourceManager
         $runtime['videoWidth'] = (int)($status['videoWidth'] ?? 0);
         $runtime['videoHeight'] = (int)($status['videoHeight'] ?? 0);
         $runtime['videoFps'] = (float)($status['videoFps'] ?? 0);
+        $runtime['videoCount'] = (int)($status['videoCount'] ?? 0);
         if ($state === 'RUNNING') {
             $runtime['lastConnectedAt'] = timestamp();
             $runtime['retryCount'] = 0;

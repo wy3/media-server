@@ -71,12 +71,28 @@ final class HlsSource extends EventEmitter
             (int)$task['epoch'],
             (string)($task['audioPolicy'] ?? 'use')
         );
+        $this->publisher->setFpsByFrameCount(true);
         $this->baseUrl = (string)$task['url'];
     }
 
     public function publisher(): RemoteRelayPublisher
     {
         return $this->publisher;
+    }
+
+    /** @var array<string, string> 跨 m3u8 请求复用的 cookie（MediaMTX 等用 cookie 维持 HLS 会话） */
+    private array $cookies = [];
+
+    /**
+     * 创建一个配置统一的 AsyncHttpClient（注入共享 cookie）。
+     *
+     * @param array<string, string> $headers
+     */
+    private function newClient(string $url, array $headers, float $connectTimeout, float $readTimeout, int $maxHeaderBytes, bool $requireFlv = false): AsyncHttpClient
+    {
+        $client = new AsyncHttpClient($url, $headers, $connectTimeout, $readTimeout, $maxHeaderBytes, $requireFlv, $this->proxy);
+        $client->setCookies($this->cookies);
+        return $client;
     }
 
     /** @var bool 是否已上报过 RUNNING */
@@ -170,9 +186,10 @@ final class HlsSource extends EventEmitter
         }
         $body = '';
         $maxAge = 0.0;
-        $client = new AsyncHttpClient($this->baseUrl, $this->headers, 5.0, 10.0, 65536, false, $this->proxy);
+        $client = $this->newClient($this->baseUrl, $this->headers, 5.0, 10.0, 65536);
         $this->playlistClient = $client;
-        $client->onHeaders(function (int $code, array $headers) use (&$maxAge): void {
+        $client->onHeaders(function (int $code, array $headers) use (&$maxAge, $client): void {
+            $this->cookies = $client->cookies();
             // 用响应缓存有效期参与刷新间隔计算，避免对所有流写死固定时间。
             $cc = strtolower((string)($headers['cache-control'] ?? ''));
             if (preg_match('~\bmax-age\s*=\s*(\d+)~', $cc, $m)) {
@@ -259,7 +276,7 @@ final class HlsSource extends EventEmitter
             $segSeq = (int)($item['sequence'] ?? 0);
             $this->seenSegments[$uri] = true;
             $this->pendingDemux[] = $uri;
-            $this->downloads[$uri] = ['client' => null, 'data' => '', 'demuxer' => null, 'frames' => [], 'sequence' => $segSeq, 'done' => false, 'failed' => false, 'attempts' => 0];
+            $this->downloads[$uri] = ['client' => null, 'data' => '', 'demuxer' => null, 'frames' => [], 'sequence' => $segSeq, 'done' => false, 'failed' => false, 'attempts' => 0, 'startedAt' => 0.0];
         }
         // pendingDemux 按 sequence 升序，确保后续严格按播放/编码顺序解复用。
         usort($this->pendingDemux, function (string $a, string $b): int {
@@ -285,6 +302,16 @@ final class HlsSource extends EventEmitter
         }
         if ($now >= $this->nextPumpAt) {
             $this->nextPumpAt = $now + 0.02;
+            // 下载超时兜底：单个分片超过 15s 未完成（如源站 keep-alive 未关闭、
+            // 分片已被滚动删除），强制结束，避免队首卡住导致后续所有分片不 flush。
+            foreach ($this->downloads as $uri => $state) {
+                if (!$state['done'] && $state['startedAt'] > 0 && $now - $state['startedAt'] > 15.0) {
+                    $state['client']?->close();
+                    $state['client'] = null;
+                    $state['done'] = true;
+                    $this->downloads[$uri] = $state;
+                }
+            }
             $this->pumpDownloads();
             $this->flushReadySegments();
         }
@@ -322,7 +349,11 @@ final class HlsSource extends EventEmitter
     {
         $state = $this->downloads[$uri];
         $state['attempts']++;
-        $client = new AsyncHttpClient($uri, $this->headers, 5.0, 60.0, 1048576, false, $this->proxy);
+        $state['startedAt'] = microtime(true);
+        $client = $this->newClient($uri, $this->headers, 5.0, 60.0, 1048576);
+        $client->onHeaders(function (int $code, array $headers) use ($client): void {
+            $this->cookies = $client->cookies();
+        });
         $state['client'] = $client;
         $state['data'] = '';
         // 每个分片独立 demuxer 并发解复用；帧先攒在该分片缓冲，按 playlist 顺序送入 pacer。
@@ -364,16 +395,20 @@ final class HlsSource extends EventEmitter
             $this->downloads[$uri]['data'] = '';
             $this->downloads[$uri]['demuxer'] = null;
             $state = $this->downloads[$uri];
-            if ($state['attempts'] < self::MAX_SEGMENT_RETRY) {
+            // 分片已被源站滚动删除（404）：重试无意义，直接跳过。
+            $gone = str_contains($reason, 'http status 404');
+            if (!$gone && $state['attempts'] < self::MAX_SEGMENT_RETRY) {
                 // 可重试：下一轮 pumpDownloads 会重新发起
                 $state['done'] = false;
                 $state['failed'] = false;
             } else {
-                $state['done'] = false;
+                // 最终失败：标记为可消费，避免队首失败分片永久阻塞后续所有分片。
+                $state['done'] = true;
                 $state['failed'] = true;
             }
             $this->downloads[$uri] = $state;
             $this->pumpDownloads();
+            $this->flushReadySegments();
         });
         $client->start();
     }
@@ -399,29 +434,18 @@ final class HlsSource extends EventEmitter
             // demuxer 解出的帧同样通过 frameHandler 进入该分片 frames，下面统一送入 pacer。
             if ($state['data'] !== '' && $state['demuxer'] !== null && $this->publisher->isRegistered()) {
                 $state['demuxer']->feed($state['data']);
+                $state['demuxer']->finish(); // 补喂的字节也要 flush 残留 PES
             }
-            // 判断该分片是否含 B 帧（PTS 相对解码顺序回跳）：
-            // - 有 B 帧：pacer 按 PTS 排序会破坏解码依赖，直接按攒帧顺序（解码顺序）喂；
-            // - 无 B 帧：PTS 单调，交给 pacer 按 PTS 匀速发，避免整片突发冲垮缓冲。
-            $hasReorder = false;
-            $lastVideoPts = null;
+            // 统一按 DTS（解码顺序）入队：DTS 单调递增，pacer 按解码时间轴匀速发送。
+            // 分片边界的 PTS 会因 B 帧重排或时间戳跳变导致回跳，用 PTS 会触发
+            // pacer 反复重锚定、只剩约 1fps；DTS 无此问题，H264/H265 一致。
             foreach ($state['frames'] as $item) {
-                if ($item['frame'] instanceof \MediaServer\MediaReader\VideoFrame) {
-                    if ($lastVideoPts !== null && $item['pts'] < $lastVideoPts - self::PTS_REORDER_THRESHOLD_MS) {
-                        $hasReorder = true;
-                        break;
-                    }
-                    $lastVideoPts = $item['pts'];
+                if ($item['frame'] instanceof \MediaServer\MediaReader\AudioFrame) {
+                    // 音频用独立时间基准，不参与视频 PTS 时间轴。
+                    RelayPacer::instance()->enqueueImmediate($this->sourceId, $item['frame']);
+                    continue;
                 }
-            }
-            foreach ($state['frames'] as $item) {
-                if ($hasReorder) {
-                    // B 帧流：按 DTS（解码顺序）匀速发，DTS 单调递增，enqueue 顺序追加不重排。
-                    RelayPacer::instance()->enqueue($this->sourceId, $item['frame'], $item['dts']);
-                } else {
-                    // 无 B 帧：DTS=PTS，交给 pacer 按 PTS 匀速发。
-                    RelayPacer::instance()->enqueue($this->sourceId, $item['frame'], $item['pts']);
-                }
+                RelayPacer::instance()->enqueue($this->sourceId, $item['frame'], $item['dts']);
             }
             unset($this->downloads[$uri]);
         }

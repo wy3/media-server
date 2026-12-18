@@ -38,9 +38,21 @@ final class AsyncHttpClient
     private int $timer = 0;
     private float $lastActivity = 0;
     private string $proxyUrl = '';
+    /** @var int 已跟随的重定向次数 */
+    private int $redirects = 0;
+    /** @var bool 重定向切换连接中，屏蔽旧连接的 onClose */
+    private bool $redirecting = false;
+    /** @var array<string, string> 响应 cookie（name => value），重定向时回传 */
+    private array $cookies = [];
+
+    /** 301/302/303/307/308 最多跟随次数，超过视为异常 */
+    private const MAX_REDIRECTS = 5;
+
+    /** @var string 当前请求 URL（重定向后会更新） */
+    private string $url;
 
     public function __construct(
-        private readonly string $url,
+        string $url,
         /** @var array<string, string> */
         private readonly array $headers = [],
         private readonly float $connectTimeout = 5.0,
@@ -49,6 +61,7 @@ final class AsyncHttpClient
         private readonly bool $requireFlvContentType = false,
         string $proxyUrl = ''
     ) {
+        $this->url = $url;
         $this->proxyUrl = $proxyUrl;
     }
 
@@ -155,6 +168,10 @@ final class AsyncHttpClient
             $this->fail('connect error ' . $code . ': ' . $msg);
         };
         $conn->onClose = function (): void {
+            // 重定向切换连接时旧连接的关闭事件不代表响应结束。
+            if ($this->redirecting) {
+                return;
+            }
             // 对端关闭：若响应体已收完会先走 complete()；否则按未收完处理。
             if (!$this->closed) {
                 $this->complete();
@@ -190,6 +207,13 @@ final class AsyncHttpClient
         $request .= "User-Agent: media-server-relay/1.0\r\n";
         $request .= "Accept: */*\r\n";
         $request .= "Connection: keep-alive\r\n";
+        if ($this->cookies !== []) {
+            $pairs = [];
+            foreach ($this->cookies as $name => $value) {
+                $pairs[] = $name . '=' . $value;
+            }
+            $request .= 'Cookie: ' . implode('; ', $pairs) . "\r\n";
+        }
         if ($useProxy && is_array($proxy) && isset($proxy['user'])) {
             $auth = base64_encode(rawurldecode((string)$proxy['user']) . ':' . rawurldecode((string)($proxy['pass'] ?? '')));
             $request .= 'Proxy-Authorization: Basic ' . $auth . "\r\n";
@@ -223,6 +247,26 @@ final class AsyncHttpClient
     public function statusCode(): int
     {
         return $this->statusCode;
+    }
+
+    /**
+     * 设置初始 cookie（跨请求复用，如 HLS master→variant）。
+     *
+     * @param array<string, string> $cookies
+     */
+    public function setCookies(array $cookies): void
+    {
+        $this->cookies = $cookies;
+    }
+
+    /**
+     * 获取当前 cookie（含本次响应 Set-Cookie），供后续请求复用。
+     *
+     * @return array<string, string>
+     */
+    public function cookies(): array
+    {
+        return $this->cookies;
     }
 
     public function statusReason(): string
@@ -261,6 +305,48 @@ final class AsyncHttpClient
             }
             $name = strtolower(trim(substr($line, 0, $p)));
             $this->responseHeaders[$name] = trim(substr($line, $p + 1));
+            if ($name === 'set-cookie') {
+                $cookie = trim(substr($line, $p + 1));
+                $pair = explode(';', $cookie, 2)[0];
+                $kv = explode('=', $pair, 2);
+                if (count($kv) === 2) {
+                    $this->cookies[trim($kv[0])] = trim($kv[1]);
+                }
+            }
+        }
+        if ($this->statusCode >= 300 && $this->statusCode < 400) {
+            $location = trim((string)($this->responseHeaders['location'] ?? ''));
+            if ($location === '') {
+                $this->fail('redirect without location');
+                return;
+            }
+            if ($this->redirects >= self::MAX_REDIRECTS) {
+                $this->fail('too many redirects');
+                return;
+            }
+            $this->redirects++;
+            $next = self::resolveUrl($this->url, $location);
+            // 复用现有回调，静默重连重定向目标（不触发 onError/onClose）。
+            $this->redirecting = true;
+            $this->url = $next;
+            $this->buffer = '';
+            $this->connected = false;
+            $this->headersDone = false;
+            $this->statusCode = 0;
+            $this->statusReason = '';
+            $this->responseHeaders = [];
+            $this->chunked = false;
+            $this->contentLength = -1;
+            $this->bodyBytes = 0;
+            if ($this->timer > 0) {
+                \Workerman\Timer::del($this->timer);
+                $this->timer = 0;
+            }
+            $this->conn?->close();
+            $this->conn = null;
+            $this->redirecting = false;
+            $this->start();
+            return;
         }
         if ($this->statusCode < 200 || $this->statusCode >= 300) {
             $this->fail('http status ' . $this->statusCode . ' ' . $this->statusReason);
@@ -281,6 +367,33 @@ final class AsyncHttpClient
         if ($this->onHeaders !== null) {
             ($this->onHeaders)($this->statusCode, $this->responseHeaders);
         }
+    }
+
+    /**
+     * 解析 Location：支持绝对 URL、以 / 开头的绝对路径、相对路径与仅 query。
+     */
+    private static function resolveUrl(string $base, string $location): string
+    {
+        if (preg_match('~^[a-z][a-z0-9+.-]*://~i', $location) === 1) {
+            return $location;
+        }
+        $parts = parse_url($base);
+        if (!is_array($parts)) {
+            return $location;
+        }
+        $scheme = (string)($parts['scheme'] ?? 'http');
+        $host = (string)($parts['host'] ?? '');
+        $port = isset($parts['port']) ? ':' . $parts['port'] : '';
+        $origin = $scheme . '://' . $host . $port;
+        if (str_starts_with($location, '/')) {
+            return $origin . $location;
+        }
+        $path = (string)($parts['path'] ?? '/');
+        if (str_starts_with($location, '?')) {
+            return $origin . $path . $location;
+        }
+        $dir = substr($path, 0, strrpos($path, '/') + 1);
+        return $origin . $dir . $location;
     }
 
     private function parseBody(): void
