@@ -67,6 +67,7 @@ flowchart LR
 | url | 远端地址；组播源为 `组播地址:端口` |
 | localPath | 本地流路径，如 `/live/cam1` |
 | autoStart | 服务启动后是否自动拉流 |
+| autoRecord | 拉流成功发布本地流后是否自动录像，默认关闭；关闭时只转播不录像，可在直播列表手动开启 |
 | audioPolicy | 音频处理策略：使用 / 忽略 |
 | loop | 文件源的循环播放开关 |
 | interface | 组播接收网卡地址 |

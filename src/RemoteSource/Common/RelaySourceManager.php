@@ -94,6 +94,7 @@ final class RelaySourceManager
                 'url' => $this->maskUrl($source['url']),
                 'localPath' => $source['localPath'],
                 'autoStart' => (bool)$source['autoStart'],
+                'autoRecord' => (bool)($source['autoRecord'] ?? false),
                 'audioPolicy' => $source['audioPolicy'],
                 'useProxy' => (bool)($source['useProxy'] ?? false),
                 'headers' => $this->maskHeaders($source['headers']),
@@ -176,6 +177,7 @@ final class RelaySourceManager
         $source = [
             'id' => $id, 'name' => $name, 'type' => $type, 'url' => $url,
             'localPath' => $localPath, 'autoStart' => !empty($payload['autoStart']),
+            'autoRecord' => !empty($payload['autoRecord']),
             'audioPolicy' => $audioPolicy, 'useProxy' => !empty($payload['useProxy']),
             'headers' => $headers, 'createdAt' => $createdAt,
         ];
@@ -432,6 +434,17 @@ final class RelaySourceManager
         return null;
     }
 
+    /**
+     * 按 id 查询拉流配置。
+     *
+     * @param string $id 配置标识
+     * @return array<string, mixed>|null
+     */
+    public function findById(string $id): ?array
+    {
+        return $this->sources[$id] ?? null;
+    }
+
     public function markRunning(string $id): void
     {
         $runtime = $this->runtime[$id] ?? null;
@@ -593,6 +606,7 @@ final class RelaySourceManager
             'url' => (string)$row['url'],
             'localPath' => (string)$row['local_path'],
             'autoStart' => (int)$row['auto_start'] === 1,
+            'autoRecord' => (int)($row['auto_record'] ?? 0) === 1,
             'audioPolicy' => (string)$row['audio_policy'],
             'useProxy' => (int)($row['use_proxy'] ?? 0) === 1,
             'headers' => is_array($headers) ? $headers : [],

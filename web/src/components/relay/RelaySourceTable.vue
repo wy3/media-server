@@ -63,6 +63,7 @@ const filtered = computed(() => {
           <th>{{ t('relay.type') }}</th>
           <th>{{ t('relay.localPath') }}</th>
           <th>{{ t('relay.status') }}</th>
+          <th>{{ t('relay.autoRecord') }}</th>
           <th>{{ t('relay.proxy') }}</th>
           <th>{{ t('table.codec') }}</th>
           <th>{{ t('table.bitrate') }}</th>
@@ -77,6 +78,7 @@ const filtered = computed(() => {
           <td>{{ item.type }}</td>
           <td><a href="javascript:;" @click="emit('openLive', item.localPath)">{{ item.localPath }}</a></td>
           <td><RelaySourceStatusBadge :status="item.status" /></td>
+          <td>{{ item.autoRecord ? t('settings.on') : t('settings.off') }}</td>
           <td>{{ item.useProxy ? t('settings.on') : t('settings.off') }}</td>
           <td>{{ [item.videoCodecName, item.audioCodecName].filter(Boolean).join(' / ') || '-' }}</td>
           <td>{{ formatBitrate(item.bytesReadRate) }}</td>

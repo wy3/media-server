@@ -165,6 +165,11 @@ class MediaServer
                 return self::listPushStream(...$args);
             case 'listRecordFiles':
                 return RecorderManager::listRecordFiles(...$args);
+            case 'listRecordStreams':
+                return RecorderManager::listRecordStreams();
+            case 'clearRecordings':
+                $clearPath = (string)($args['path'] ?? '');
+                return RecorderManager::clearRecordings($clearPath !== '' ? $clearPath : null);
             case 'getPlayStreamCount':
                 return self::getPlayStreamCount(...$args);
             case 'getServerStats':

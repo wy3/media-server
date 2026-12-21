@@ -6,44 +6,71 @@
 
 | 项 | 状态 |
 |---|---|
-| 工作分支 | `develop`（工作区干净） |
-| 分支同步 | `develop` 领先 `master` 1 个提交（`f751847` Docker FFmpeg configure 参数修复） |
-| 运行时 | WorkerMan 10 个进程 + 源站进程（MediaMTX / ffmpeg / flv_origin / HTTP 服务）在运行 |
-| relay 流 | 全部 STOPPED |
-| Docker 构建 | 用户验证中，尚未确认通过 |
+| 工作分支 | `develop`（RTSP 认证、关键帧重组、record 稳定性修复已完成，待用户确认是否提交） |
+| 分支同步 | `develop` 领先 `master` 4 个提交（`f751847`、`631c6c3`、`0e82ff1`、`4b538da`） |
+| 运行时 | WorkerMan 全部 8 个 worker 稳定运行（record exit_count=0） |
+| 演示 relay | 6 路 STOPPED；测试源 `test_hik_rtsp` RUNNING，可正常播放 |
+| Docker 构建 | 已通过 FFmpeg 编译；FFI 扩展缺 libffi-dev 已修复；后续阶段待验证 |
+
+## 已完成事项
+
+### 海康 RTSP 流认证问题
+
+用户提供的测试源 `rtsp://admin:what.wifi@192.168.100.1:2555/PSIA/streaming/channels/501`（Windows SSH 隧道 2554 经 netsh portproxy 转发到 2555，只能通过 WSL 的 `192.168.100.1` 访问）已完成修复，源视频为 H264 / 960x576 / 25fps / 无音频。
+
+`src/RemoteSource/Rtsp/RtspClient.php` 的改动：
+
+1. 同名头合并：摄像头同时返回 Digest 与 Basic 两个 `WWW-Authenticate` 头，不再互相覆盖
+2. 认证字段解析：支持 `realm` / `nonce` / `algorithm` / `qop` 任意顺序及引号值
+3. 401 后重发被拒绝的原请求（方法和 URI），不再固定重发 DESCRIBE
+4. 新增 Digest → Basic 协商：先尝试 Digest；该摄像头的 Digest 即使使用最新 nonce 仍返回 401，自动切换到其同时提供的 Basic 后握手成功
+5. 后续每个请求自动注入当前 Authorization；Digest 按 method + URI 实时计算
+6. DESCRIBE 的 SDP body 按 `Content-Length` 读取，避免把 SDP 当作后续信令误解析
+
+验证：在 WSL 中直接运行 `RtspClient` 连接真实摄像头，`sdp` 收到 1 路 H264 轨道，`PLAY ready` 回调触发，连续收到 300+ 个交织 RTP 包（约 0.9 MB），握手和收流均正常。
+
+### 海康 RTSP 关键帧被丢弃导致无法播放
+
+`RtpDepacketizer` 的 `MAX_FU_SIZE` 为 64 KB，而该摄像头 960x576@25fps 的 IDR 经 FU-A 重组后约 76–106 KB，所有关键帧被丢弃，共享内存 `lastKeySeq=0`、`gopBroken=1`，播放端只能拿到空 FLV 头。
+
+修复：
+- `MAX_FU_SIZE` 提高到 8 MiB（对齐默认 GOP 环容量），超限时记录 warning 日志
+- 验证：`lastKeySeq` 正常递增、`gopBroken=0`；HTTP-FLV 拉流约 2.2 MB/次，连续 5 次成功，ffmpeg 完整解码 0 错误（240 帧），RTMP 播放同样正常，录像分段生成且可完整解码
+
+### record worker 因残留录像任务反复崩溃
+
+control 启动时恢复了一条指向 `/live/test_hik_rtsp` 的残留录像任务并派发，但该流当时没有共享内存段，`RecordProcess::assignTask()` 直接调用 `onFrame()` 抛出 `Missing shm directory entry`，导致 record worker 以退出码 64000 循环重启（476 次）。
+
+修复：
+- `RecordProcess::assignTask()` 通过 `ShmStreamDirectory::get()` 判断流段是否存在，不存在时显式拒绝任务（`record.assign.ack ok=false reason=STREAM_NOT_FOUND`），不再抛异常杀死 worker
+- `StreamRegistryControl::handleAssignAck()` 收到 `STREAM_NOT_FOUND` 直接标记任务 FAILED，不再每 2 秒无限重派
+- 验证：重启后全部 8 个 worker `exit_count=0`，record 稳定运行，`test_hik_rtsp` 录像任务正常执行并持续生成分段
+
+用户要求改动先不提交。
 
 ## 待处理事项
 
-### 1. Docker 构建验证（进行中，优先级最高）
+### 1. Docker 构建验证（进行中）
 
-背景：Dockerfile 已修复三个构建期问题——composer 镜像认证超时（改用 composer.phar）、FFmpeg 归档目录名（`--strip-components=1`）、FFmpeg configure 参数不兼容（去掉 6.1.1 不支持的 `--disable-jack` 等）。最后一个修复提交 `f751847` 尚未验证。
+背景：Dockerfile 已修复多个构建期问题——composer 镜像认证超时（composer.phar）、FFmpeg 归档目录名（`--strip-components=1`）、FFmpeg configure 参数不兼容（去掉 6.1.1 不支持的 `--disable-jack` 等）、FFI 扩展缺 `libffi-dev`。
+
+**已验证进展**：FFmpeg 精简构建（configure + make，约 217 秒）已通过；卡点推进到 PHP 扩展阶段，`libffi-dev` 修复已提交但尚未重新构建验证。
 
 待验证点：
 
-- FFmpeg 精简构建 `make` 阶段能否完成
-- composer 能否从 packagist 拉取依赖（国内网络可能慢，必要时配国内镜像源）
+- `docker-php-ext-install ffi` 在装上 libffi-dev 后能否通过
 - `pecl install event` 在 PHP 8.4 下能否编译通过
+- composer 能否从 packagist 拉取依赖（国内网络可能慢，必要时配国内镜像源）
 - 容器启动后封面 FFI 库是否可用（`CoverDecoder::isAvailable()`）
 - 容器内 status 文件位于 `/app`（非 `/mnt`），不触发 start.php 的 WSL 特判，使用默认路径——属预期行为
 
-若构建在 composer 阶段报网络错误，可考虑给 composer 配置国内镜像源；若 FFmpeg 阶段报错，优先检查 configure 参数是否仍与 6.1.1 匹配。
-
 ### 2. 分支同步
 
-`develop` 上的 `f751847` 尚未同步到 `master`。需要发布时，将 develop 合并回 master（`git checkout master && git merge --ff-only develop` 或按团队流程发 PR）。
+`develop` 领先 `master` 4 个提交（`f751847` Docker configure、`631c6c3` 交接文档、`0e82ff1` libffi-dev、`4b538da` record 崩溃修复）。需要发布时，将 develop 合并回 master（`git checkout master && git merge --ff-only develop` 或按团队流程发 PR）。
 
-### 3. 演示环境 relay 全部 STOPPED
+### 3. 演示环境 relay 状态
 
-实测当前 6 路 relay 均处于 STOPPED：
-
-```
-demo_h264_flv    STOPPED
-demo_h264_hls    STOPPED
-demo_h265_flv    STOPPED
-demo_h265_hls    STOPPED
-```
-
-源站进程（MediaMTX、4 个 ffmpeg、2 个 flv_origin、HTTP 服务）正常，WorkerMan 正常。需要恢复演示时执行：
+6 路演示 relay 全部 STOPPED；另新增测试源 `test_hik_rtsp`（见上）。恢复演示命令：
 
 ```bash
 bash tests/restart_relay.sh \
@@ -77,4 +104,20 @@ bash tests/restart_relay.sh \
 | `a19ea19` | RTSP 保活、帧暂存、解包与时间线、HEVC 掩码、封面内存泄漏 |
 | `d118663` | WSL2 status busy 修复 |
 | `fc7f639` | 启动录像任务误判 FAILED 修复 |
-| `61b821f` / `26ddf33` / `0c3bc49` / `f751847` | Docker 部署配置及构建问题修复 |
+| `61b821f` / `26ddf33` / `0c3bc49` / `f751847` / `0e82ff1` | Docker 部署配置及构建问题修复（最后一个是 libffi-dev） |
+| `631c6c3` | 本交接文档初版 |
+| `4b538da` | record worker revoke 崩溃修复（shm 目录缺失 + shmop_close 弃用） |
+
+## 未提交的工作区改动
+
+```
+docs/session-remaining-issues-handoff.md
+src/Process/RecordProcess.php
+src/RemoteSource/Rtsp/RtpDepacketizer.php
+src/RemoteSource/Rtsp/RtspClient.php
+src/Utils/SharedMemoryFrameBusConsumer.php
+src/Utils/StreamRegistryControl.php
+tests/smoke.php
+```
+
+用户明确要求：后续改动先不提交。

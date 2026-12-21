@@ -35,6 +35,7 @@ final class RelaySourceStore
             url TEXT NOT NULL,
             local_path TEXT NOT NULL UNIQUE,
             auto_start INTEGER NOT NULL DEFAULT 0,
+            auto_record INTEGER NOT NULL DEFAULT 0,
             audio_policy TEXT NOT NULL DEFAULT \'use\',
             headers_json TEXT NOT NULL DEFAULT \'{}\',
             created_at INTEGER NOT NULL,
@@ -43,6 +44,9 @@ final class RelaySourceStore
         $cols = array_column($pdo->query('PRAGMA table_info(relay_sources)')->fetchAll(), 'name');
         if (!in_array('use_proxy', $cols, true)) {
             $pdo->exec('ALTER TABLE relay_sources ADD COLUMN use_proxy INTEGER NOT NULL DEFAULT 0');
+        }
+        if (!in_array('auto_record', $cols, true)) {
+            $pdo->exec('ALTER TABLE relay_sources ADD COLUMN auto_record INTEGER NOT NULL DEFAULT 0');
         }
         $pdo->exec('CREATE TABLE IF NOT EXISTS relay_settings (
             key TEXT PRIMARY KEY,
@@ -123,14 +127,15 @@ final class RelaySourceStore
     {
         $now = timestamp();
         $st = self::pdo()->prepare('INSERT INTO relay_sources
-            (id, name, type, url, local_path, auto_start, audio_policy, use_proxy, headers_json, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (id, name, type, url, local_path, auto_start, auto_record, audio_policy, use_proxy, headers_json, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 name=excluded.name,
                 type=excluded.type,
                 url=excluded.url,
                 local_path=excluded.local_path,
                 auto_start=excluded.auto_start,
+                auto_record=excluded.auto_record,
                 audio_policy=excluded.audio_policy,
                 use_proxy=excluded.use_proxy,
                 headers_json=excluded.headers_json,
@@ -142,6 +147,7 @@ final class RelaySourceStore
             $source['url'],
             $source['localPath'],
             $source['autoStart'] ? 1 : 0,
+            !empty($source['autoRecord']) ? 1 : 0,
             $source['audioPolicy'],
             $source['useProxy'] ? 1 : 0,
             json_encode($source['headers'] ?? [], JSON_UNESCAPED_UNICODE),

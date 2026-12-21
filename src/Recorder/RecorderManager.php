@@ -93,6 +93,37 @@ class RecorderManager
     }
 
     /**
+     * 按流聚合列出录像（管理列表每个推流路径一条）。
+     *
+     * @return array<int, array{path:string,start:int,end:int,duration:int,size:int,segments:int}>
+     */
+    public static function listRecordStreams(): array
+    {
+        try {
+            return RecordIndex::listStreams();
+        } catch (Throwable $e) {
+            logger()->error('list record streams fail {msg}', ['msg' => $e->getMessage()]);
+            return [];
+        }
+    }
+
+    /**
+     * 清理录像分段与索引。
+     *
+     * @param string|null $path 推流路径，null/空表示全部
+     * @return array{streams:int,segments:int,files:int}
+     */
+    public static function clearRecordings(?string $path = null): array
+    {
+        try {
+            return RecordIndex::clear($path);
+        } catch (Throwable $e) {
+            logger()->error('clear recordings fail {path} {msg}', ['path' => (string)$path, 'msg' => $e->getMessage()]);
+            return ['streams' => 0, 'segments' => 0, 'files' => 0];
+        }
+    }
+
+    /**
      * 读取某推流路径的完整索引（含元数据），不存在返回 null。
      *
      * @return array{version:int,path:string,updated_at:int,meta:array,segments:array}|null
