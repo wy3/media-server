@@ -7,10 +7,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /build
+# tag 归档顶层目录名含 n 前缀（FFmpeg-n6.1.1），不写死目录名：用 strip-components 直接展开到目标目录
 RUN curl -fsSL -o ffmpeg-6.1.1.tar.gz \
         https://github.com/FFmpeg/FFmpeg/archive/refs/tags/n6.1.1.tar.gz \
-    && tar xzf ffmpeg-6.1.1.tar.gz \
-    && mv FFmpeg-6.1.1 ffmpeg-6.1.1
+    && mkdir -p /build/ffmpeg-6.1.1 \
+    && tar xzf ffmpeg-6.1.1.tar.gz --strip-components=1 -C /build/ffmpeg-6.1.1
 
 WORKDIR /build/ffmpeg-6.1.1
 RUN ./configure --enable-shared --disable-static \
