@@ -42,6 +42,12 @@ $stdoutFile = getenv('MP_STDOUT_FILE') ?: '';
 if ($stdoutFile !== '') {
     Worker::$stdoutFile = $stdoutFile;
 }
+// WSL2 的 drvfs（/mnt/<盘符>）对多进程并发 O_APPEND 写入语义与原生 ext4 不同：
+// status 各 worker 并发追加统计行时会互相覆盖，导致 php start.php status 里多数 worker
+// 显示 busy（N/A）。status 文件放到 WSL 原生文件系统即可正常显示。
+if (PHP_OS_FAMILY === 'Linux' && is_dir('/tmp') && str_starts_with(__DIR__, '/mnt/')) {
+    Worker::$statusFile = '/tmp/workerman.' . basename(__FILE__, '.php') . '.status';
+}
 \MediaServer\Recorder\RecorderManager::$enabled = true;
 \MediaServer\Recorder\RecorderManager::$recordPath = $recordPath;
 \MediaServer\Recorder\RecorderManager::$fragmentDurationMs = 2000;
