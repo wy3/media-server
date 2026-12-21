@@ -34,7 +34,7 @@ FROM php:8.4-cli
 
 # PHP 扩展：pcntl/posix/shmop 多进程与共享内存必需，ffi 供封面解码，pdo_sqlite 供注册表持久化
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        libevent-dev libssl-dev libonig-dev libsqlite3-dev \
+        libevent-dev libssl-dev libonig-dev libsqlite3-dev libffi-dev \
         git unzip curl ca-certificates procps net-tools iproute2 \
     && docker-php-ext-install -j"$(nproc)" pcntl posix shmop sockets pdo_sqlite ffi \
     && yes '' | pecl install event \
