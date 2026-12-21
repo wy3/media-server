@@ -14,17 +14,16 @@ RUN curl -fsSL -o ffmpeg-6.1.1.tar.gz \
     && tar xzf ffmpeg-6.1.1.tar.gz --strip-components=1 -C /build/ffmpeg-6.1.1
 
 WORKDIR /build/ffmpeg-6.1.1
+# --disable-everything 已禁用所有外部库与组件，无需再逐项 --disable-jack/alsa/sdl2 等
+# （部分选项名在 6.1.1 不存在，如 --disable-jack）。只保留必要 enable + 两个稳定 disable。
 RUN ./configure --enable-shared --disable-static \
       --disable-everything \
       --enable-decoder=h264,hevc \
       --enable-encoder=mjpeg \
       --enable-parser=h264,hevc,mjpeg \
       --enable-protocol=file \
-      --disable-vaapi --disable-vdpau --disable-xlib \
-      --disable-alsa --disable-jack --disable-libpulse \
-      --disable-sdl2 --disable-ffprobe --disable-ffplay \
-      --disable-doc --disable-htmlpages --disable-manpages \
-      --disable-podpages --disable-txtpages \
+      --disable-programs \
+      --disable-doc \
     && make -j"$(nproc)" \
     && mkdir -p /out \
     && cp libavcodec/libavcodec.so.60* /out/ \
