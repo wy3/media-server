@@ -87,6 +87,9 @@ class SharedMemoryFrameBus
     private int $gopBlocks;
     private int $createdByMe = 0;
 
+    /** 本流在 arena 段内的槽位序号 */
+    private int $slotIndex = 0;
+
     /** 本流在 arena 段内的槽位偏移 */
     private int $slotOffset = 0;
 
@@ -548,10 +551,8 @@ class SharedMemoryFrameBus
      */
     public function close(): void
     {
-        if ($this->shm !== false) {
-            shmop_close($this->shm);
-            $this->shm = false;
-        }
+        // PHP 8.0+ Shmop 对象析构自动释放，shmop_close() 已弃用
+        $this->shm = false;
     }
 
     /**
@@ -566,7 +567,7 @@ class SharedMemoryFrameBus
         if ($this->shm !== false) {
             // 只清本 slot 的 path 标记；绝不能 shmop_delete 整段（会毁掉同段其它流）。
             shmop_write($this->shm, str_repeat("\0", 256), $this->slotOffset + self::OFF_PATH);
-            shmop_close($this->shm);
+            // PHP 8.0+ Shmop 对象析构自动释放，shmop_close() 已弃用
             $this->shm = false;
         }
     }

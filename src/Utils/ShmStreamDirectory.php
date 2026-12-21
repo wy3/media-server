@@ -266,10 +266,8 @@ final class ShmStreamDirectory
 
     public function close(): void
     {
-        if ($this->shm !== false) {
-            shmop_close($this->shm);
-            $this->shm = false;
-        }
+        // PHP 8.0+ Shmop 对象析构自动释放，shmop_close() 已弃用
+        $this->shm = false;
     }
 
     /**

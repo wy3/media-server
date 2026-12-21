@@ -530,7 +530,8 @@ class MediaServer
                 $key = SharedMemoryFrameBus::keyForArena((int)$entry['arena']);
                 $shm = @shmop_open($key, 'w', 0, 0);
                 if ($shm !== false) {
-                    shmop_close($shm);
+                    // PHP 8.0+ Shmop 对象析构自动释放，shmop_close() 已弃用
+                    unset($shm);
                     // ShmPublishStream 构造需要 control 下发的布局；这里用目录条目补齐。
                     self::setStreamShmLayout($path, $entry);
                     self::addShmPublishStream($path);
