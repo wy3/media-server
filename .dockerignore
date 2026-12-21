@@ -1,0 +1,14 @@
+/vendor/
+/record/
+/runtime/
+/public/covers/
+/public/record/
+/tests/
+/web/node_modules/
+/web/dist/
+.git/
+.idea/
+.workbuddy/
+*.log
+*.pid
+*.md

@@ -1,0 +1,61 @@
+services:
+  media-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: media-server:local
+    container_name: media-server
+    restart: unless-stopped
+
+    # Docker Desktop 不支持 host 网络，改用端口映射（按需删减）
+    ports:
+      - "1935:1935"   # ingest RTMP
+      - "18081:18081" # ingest HTTP-FLV
+      - "1936:1936"   # play RTMP
+      - "18080:18080" # play HTTP-FLV / WS-FLV
+      - "18090:18090" # control 管理协议
+      - "18099:18099" # admin HTTP
+      - "18082:18082" # playback HTTP
+
+    # 帧总线用 System V 共享内存；/dev/shm 给足容量
+    shm_size: 1gb
+
+    volumes:
+      # 录像与封面持久化到宿主机
+      - ./record:/app/record
+      - ./public/covers:/app/public/covers
+      - ./runtime:/app/runtime
+
+    environment:
+      # 容器内监听 0.0.0.0，端口映射由 Docker Desktop 转发
+      MP_INGEST_RTMP_HOST: "0.0.0.0"
+      MP_INGEST_HTTP_HOST: "0.0.0.0"
+      MP_PLAY_RTMP_HOST: "0.0.0.0"
+      MP_PLAY_HTTP_HOST: "0.0.0.0"
+      MP_ADMIN_HTTP_HOST: "0.0.0.0"
+      MP_PLAYBACK_HTTP_HOST: "0.0.0.0"
+      MP_REGISTRY_HOST: "0.0.0.0"
+      MP_REGISTRY_CLIENT_ADDR: "127.0.0.1:18090"
+      # 进程数（按需调整）
+      MP_INGEST_COUNT: "1"
+      MP_PLAY_COUNT: "1"
+      MP_RELAY_COUNT: "1"
+      MP_RECORD_COUNT: "1"
+      MP_COVER_COUNT: "1"
+      MP_PLAYBACK_COUNT: "2"
+      # 共享内存布局：与 ServerConfig 默认值一致（大 GOP 流用 600 帧 + 8MB）
+      MP_SHM_SLOTS_PER_ARENA: "64"
+      MP_SHM_FRAMESLOTS: "600"
+      MP_SHM_DATAKB: "8192"
+      # 文件路径
+      MP_RECORD_PATH: "/app/record"
+      MP_COVER_PATH: "/app/public/covers"
+      MP_REGISTRY_DB: "/app/record/registry.db"
+      MP_STDOUT_FILE: "/app/runtime/server.log"
+      MP_PID_FILE: "/app/runtime/workerman.pid"
+      LD_LIBRARY_PATH: "/app/vendor/ffmpeg/lib"
+      # 封面刷新周期
+      MP_COVER_REFRESH_INTERVAL: "60"
+
+    # 前台启动，日志可直接 docker compose logs 查看
+    command: ["php", "start.php", "start"]
