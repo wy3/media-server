@@ -267,8 +267,15 @@ class Mp4Muxer
      */
     private static function standardVideoTrak(array $video, array $samples): string
     {
+        $duration = 0;
+        foreach ($samples as $s) {
+            $duration = max($duration, (int)$s['dts']);
+        }
+        if ($duration > 0) $duration += 40;
         $tkhd = self::tkhd(self::VIDEO_TRACK_ID, 0, (int)($video['width'] ?? 0), (int)($video['height'] ?? 0));
+        $tkhd = substr_replace($tkhd, pack('N', $duration), 28, 4);
         $mdhd = self::mdhd(self::VIDEO_TIMESCALE);
+        $mdhd = substr_replace($mdhd, pack('N', $duration), 24, 4);
         $hdlr = self::hdlr('vide', 'VideoHandler');
         $vmhd = self::vmhd();
         $dinf = self::dinf();
@@ -310,8 +317,15 @@ class Mp4Muxer
      */
     private static function standardAudioTrak(array $audio, array $samples): string
     {
+        $duration = 0;
+        foreach ($samples as $s) {
+            $duration = max($duration, (int)$s['dts']);
+        }
+        if ($duration > 0) $duration += 23;
         $tkhd = self::tkhd(self::AUDIO_TRACK_ID, 0x0100, 0, 0);
+        $tkhd = substr_replace($tkhd, pack('N', $duration), 28, 4);
         $mdhd = self::mdhd(self::AUDIO_TIMESCALE);
+        $mdhd = substr_replace($mdhd, pack('N', $duration), 24, 4);
         $hdlr = self::hdlr('soun', 'SoundHandler');
         $smhd = self::smhd();
         $dinf = self::dinf();
