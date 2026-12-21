@@ -541,7 +541,7 @@ $dep->setSequenceHandler(function ($frame) use (&$seqFrames): void {
     $seqFrames[] = $frame;
 });
 
-// FU-A：SPS 分两片（seq 1,2），PPS 单包（seq 3），IDR 分两片（seq 4,5）
+// 一个访问单元 = SPS(FU-A 两片) + PPS(单包) + IDR(FU-A 两片)，同一 RTP 时间戳，仅末包 marker=1
 $fuIndicator = chr(0x7c); // NRI=3, type=28
 $fuHeaderSps1 = chr(0x80 | 7);  // S=1, type=7
 $fuHeaderSps2 = chr(0x40 | 7);  // E=1, type=7
@@ -550,18 +550,19 @@ $fuHeaderIdr2 = chr(0x40 | 5);
 $dep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_H264, 1, 900, 0, $fuIndicator . $fuHeaderSps1 . "aaaa"));
 $dep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_H264, 2, 900, 0, $fuIndicator . $fuHeaderSps2 . "bbbb"));
 check('FU-A SPS 重组未完成不出帧', $videoFrames === [] && count($seqFrames) === 0);
-$dep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_H264, 3, 900, 1, chr(0x68) . "\x01")); // PPS 单 NALU（NRI=3, type=8）
+$dep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_H264, 3, 900, 0, chr(0x68) . "\x01")); // PPS 单 NALU（NRI=3, type=8）
+$dep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_H264, 4, 900, 0, $fuIndicator . $fuHeaderIdr1 . "cccc"));
+check('访问单元 marker 到达前不产出帧', $videoFrames === [] && count($seqFrames) === 0);
+$dep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_H264, 5, 900, 1, $fuIndicator . $fuHeaderIdr2 . "dddd"));
 check('SPS+PPS 就绪下发序列头', count($seqFrames) === 1, 'got ' . count($seqFrames));
 check('序列头帧首字节 0x17', ord(substr((string)$seqFrames[0], 0, 1)) === 0x17);
-$dep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_H264, 4, 1800, 0, $fuIndicator . $fuHeaderIdr1 . "cccc"));
-$dep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_H264, 5, 1800, 1, $fuIndicator . $fuHeaderIdr2 . "dddd"));
 check('FU-A IDR 重组产出 1 帧', count($videoFrames) === 1, 'got ' . count($videoFrames));
 check('IDR 帧关键帧标记', ord(substr((string)$videoFrames[0]['frame'], 0, 1)) === 0x17);
-check('RTP 时间戳转毫秒', $videoFrames[0]['pts'] === 20);
+check('首帧时间戳锚定到 0', $videoFrames[0]['pts'] === 0 && $videoFrames[0]['dts'] === 0, json_encode([$videoFrames[0]['pts'], $videoFrames[0]['dts']]));
 
-// 丢包：seq 6 开新分片，seq 8 跳号到达（丢 7），孤儿分片被丢弃
-$dep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_H264, 6, 2700, 0, $fuIndicator . $fuHeaderIdr1 . "eeee"));
-$dep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_H264, 8, 2700, 1, $fuIndicator . $fuHeaderIdr2 . "ffff"));
+// 丢包：seq 10 开新分片，seq 12 跳号到达（丢 11），孤儿分片被丢弃
+$dep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_H264, 10, 2700, 0, $fuIndicator . $fuHeaderIdr1 . "eeee"));
+$dep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_H264, 12, 2700, 1, $fuIndicator . $fuHeaderIdr2 . "ffff"));
 check('丢包后 FU-A 缓冲被清空不产出帧', count($videoFrames) === 1, 'got ' . count($videoFrames));
 
 // RTCP 包（PT=200）混在交织流里不得干扰 RTP 序号检查：
@@ -573,11 +574,12 @@ $rtcpDep->setFrameHandler(function ($frame, $pts, $dts) use (&$rtcpFrames): void
     $rtcpFrames[] = $frame;
 });
 $rtcpDep->feedRtp(smokeRtpPacket(200, 99, 0, 0, str_repeat("\x00", 8))); // RTCP SR
-$rtcpDep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_H264, 1, 900, 1, chr(0x67) . "aaaa"));
-$rtcpDep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_H264, 2, 900, 1, chr(0x68) . "\x01"));
+$rtcpDep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_H264, 1, 900, 0, chr(0x67) . "aaaa"));
+$rtcpDep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_H264, 2, 900, 0, chr(0x68) . "\x01"));
+$rtcpDep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_H264, 3, 900, 1, chr(0x65) . "bbbb"));
 $rtcpDep->feedRtp(smokeRtpPacket(200, 100, 0, 0, str_repeat("\x00", 8))); // 中间插入 RTCP
-$rtcpDep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_H264, 3, 1800, 1, chr(0x65) . "bbbb"));
-check('RTCP 包不干扰 RTP FU-A 重组', count($rtcpFrames) === 1, 'got ' . count($rtcpFrames));
+$rtcpDep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_H264, 4, 1800, 1, chr(0x41) . "cccc"));
+check('RTCP 包不干扰 RTP FU-A 重组', count($rtcpFrames) === 2, 'got ' . count($rtcpFrames));
 
 // STAP-A：两个 NALU 聚合（类型 5 与 1，避开 SPS/PPS 被缓存）。
 // 序列头未就绪时 handleVideo 不产出帧（与 MpegTsDemuxer 一致），先喂 SPS+PPS。
@@ -594,25 +596,91 @@ $dep2->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_H264, 3, 900, 1, $stap));
 check('STAP-A 拆分产出 1 帧', count($stapFrames) === 1, 'got ' . count($stapFrames));
 // 帧体 = 2 个 NALU ×（4 字节长度前缀 + 1 字节数据），加 5 字节 FLV 头
 check('STAP-A 帧含两个 NALU', strlen((string)$stapFrames[0]) === 5 + (4 + 1) * 2);
-// AAC：AU-headers-length=1（2 字节）+ AU 头 2 字节 + AU 数据
-$aacPayload = pack('n', 1) . "\x00\x00" . pack('n', 3) . "\x01\x02\x03";
+
+// AAC-hbr（RFC 3640）：AU-headers-length（单位 bit）+ 位域 AU 头（sizelength=13/indexlength=3）+ AU 数据。
+// 两个 AU 打包在同一 RTP 包：头区 32 位 = 2 个头，各 2 字节 (size<<3)|index。
+$aacPayload = pack('n', 32) . pack('n', (3 << 3) | 0) . pack('n', (2 << 3) | 1) . "\x01\x02\x03" . "\x04\x05";
 $dep3 = new RtpDepacketizer();
 $dep3->setAacSequenceFrame("\x12\x34"); // SDP 提供的 AudioSpecificConfig
 $aacFrames = [];
 $dep3->setFrameHandler(function ($frame, $pts, $dts) use (&$aacFrames): void {
-    $aacFrames[] = $frame;
+    $aacFrames[] = ['frame' => $frame, 'pts' => $pts];
 });
 $aacSeqs = [];
 $dep3->setSequenceHandler(function ($frame) use (&$aacSeqs): void {
     $aacSeqs[] = $frame;
 });
-$dep3->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_AAC, 1, 900, 1, $aacPayload));
+$dep3->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_AAC, 1, 960, 1, $aacPayload));
 check('AAC 首个包下发序列头', count($aacSeqs) === 1);
 check('AAC 序列头来自 SDP config', (string)$aacSeqs[0] === "\xaf\x00\x12\x34");
-check('AAC 产出 raw 帧', count($aacFrames) === 1, 'got ' . count($aacFrames));
-$aacRawData = (string)$aacFrames[0];
+check('AAC 一个包拆出 2 个 raw 帧', count($aacFrames) === 2, 'got ' . count($aacFrames));
+$aacRawData = (string)$aacFrames[0]['frame'];
 check('AAC raw 帧 packetType=1', ord(substr($aacRawData, 1, 1)) === 1);
-check('AAC raw 帧载荷正确', substr($aacRawData, 2) === "\x01\x02\x03");
+check('AAC 首帧载荷正确', substr($aacRawData, 2) === "\x01\x02\x03");
+check('AAC 第二帧载荷正确', substr((string)$aacFrames[1]['frame'], 2) === "\x04\x05");
+check('AAC 帧间隔按 1024 采样推进（48kHz）', $aacFrames[1]['pts'] - $aacFrames[0]['pts'] === 21, 'got ' . ($aacFrames[1]['pts'] - $aacFrames[0]['pts']));
+
+// 视频重排（B 帧）：按解码顺序到达的 PTS 回跳，输出 DTS 必须单调递增、CTS = PTS - DTS ≥ 0
+$reorderDep = new RtpDepacketizer();
+$reorderDep->setPayloadType(96, 'hevc');
+$reorderFrames = [];
+$reorderDep->setFrameHandler(function ($frame, $pts, $dts) use (&$reorderFrames): void {
+    $reorderFrames[] = ['frame' => $frame, 'pts' => $pts, 'dts' => $dts];
+});
+$reorderDep->setSequenceHandler(function ($frame): void {
+});
+// 解码顺序 I(pts=7200) P(pts=18000) B(pts=0) B(pts=3600)，帧间隔 3600（25fps@90kHz）
+$hevcVcl = [
+    [chr(0x26) . "\x01" . "idr", 7200],
+    [chr(0x02) . "\x01" . "ppp", 18000],
+    [chr(0x00) . "\x01" . "bbb", 0],
+    [chr(0x00) . "\x01" . "ccc", 3600],
+    [chr(0x26) . "\x01" . "idr2", 43200],
+    [chr(0x02) . "\x01" . "ppp2", 54000],
+    [chr(0x00) . "\x01" . "bbb2", 36000],
+    [chr(0x00) . "\x01" . "ccc2", 39600],
+];
+$reorderSeq = 1;
+// 首帧带 VPS/SPS/PPS（同一访问单元）以建立 HEVC 序列头
+$reorderDep->feedRtp(smokeRtpPacket(96, $reorderSeq++, 7200, 0, chr(0x40) . chr(0x01)));
+$reorderDep->feedRtp(smokeRtpPacket(96, $reorderSeq++, 7200, 0, chr(0x42) . chr(0x01) . str_repeat("\0", 13)));
+$reorderDep->feedRtp(smokeRtpPacket(96, $reorderSeq++, 7200, 0, chr(0x44) . chr(0x01)));
+foreach ($hevcVcl as $i => [$nalu, $ts]) {
+    $reorderDep->feedRtp(smokeRtpPacket(96, $reorderSeq++, $ts, $i === 0 ? 0 : 1, $nalu));
+}
+$reorderDep->flush();
+check('重排流输出全部 8 帧', count($reorderFrames) === 8, 'got ' . count($reorderFrames));
+$dtsList = array_column($reorderFrames, 'dts');
+$dtsOk = true;
+for ($i = 1; $i < count($dtsList); $i++) {
+    if ($dtsList[$i] <= $dtsList[$i - 1]) {
+        $dtsOk = false;
+    }
+}
+check('重排流 DTS 严格递增（解码顺序）', $dtsOk, implode(',', $dtsList));
+$ctsList = [];
+foreach ($reorderFrames as $item) {
+    $ctsList[] = $item['pts'] - $item['dts'];
+}
+check('重排流 CTS 非负', min($ctsList) >= 0, implode(',', $ctsList));
+check('重排流 CTS 呈现解码延迟', max($ctsList) > 0, implode(',', $ctsList));
+check('重排流首帧关键帧', ord(substr((string)$reorderFrames[0]['frame'], 0, 1)) === 0x91);
+
+// 32 位 RTP 时间戳回绕：0xFFFFFF00 之后回到 0x00000100，时间戳必须连续而不是跳变
+$wrapDep = new RtpDepacketizer();
+$wrapFrames = [];
+$wrapDep->setFrameHandler(function ($frame, $pts, $dts) use (&$wrapFrames): void {
+    $wrapFrames[] = ['pts' => $pts, 'dts' => $dts];
+});
+$wrapDep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_H264, 1, 0xFFFFF000, 0, chr(0x67) . "aaaa"));
+$wrapDep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_H264, 2, 0xFFFFF000, 0, chr(0x68) . "\x01"));
+$wrapDep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_H264, 3, 0xFFFFF000, 1, chr(0x65) . "bbbb"));
+$wrapDep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_H264, 4, 0xFFFFF000 + 3600, 1, chr(0x41) . "cccc"));
+$wrapDep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_H264, 5, (0xFFFFF000 + 7200) & 0xFFFFFFFF, 1, chr(0x41) . "dddd"));
+check('RTP 时间戳回绕后时间轴连续', count($wrapFrames) === 3
+    && $wrapFrames[1]['dts'] - $wrapFrames[0]['dts'] === 40
+    && $wrapFrames[2]['dts'] - $wrapFrames[1]['dts'] === 40,
+    json_encode($wrapFrames));
 
 // 非法 RTP 版本
 check('非法 RTP 版本被忽略', (function () use ($dep, &$videoFrames) {
@@ -639,33 +707,36 @@ $hevcDep->setSequenceHandler(function ($frame) use (&$hevcSeqs): void {
     $hevcSeqs[] = $frame;
 });
 $hevcDep->setFrameHandler(function ($frame, $pts, $dts) use (&$hevcFrames): void {
-    $hevcFrames[] = ['frame' => $frame, 'pts' => $pts];
+    $hevcFrames[] = ['frame' => $frame, 'pts' => $pts, 'dts' => $dts];
 });
-// 单 NALU：VPS → SPS → PPS → IDR
+// 单 NALU：VPS → SPS → PPS → IDR（同一访问单元：同一时间戳，仅最后一包 marker=1）
 $hevcDep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_HEVC, 1, 900, 0, $vps));
 $hevcDep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_HEVC, 2, 900, 0, $sps));
 check('HEVC SPS 未到齐不出序列头', count($hevcSeqs) === 0);
 $hevcDep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_HEVC, 3, 900, 0, $pps));
+$hevcDep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_HEVC, 4, 900, 1, $idr));
 check('HEVC VPS+SPS+PPS 就绪下发序列头', count($hevcSeqs) === 1, 'got ' . count($hevcSeqs));
 $hevcData = (string)$hevcSeqs[0];
 check('HEVC 序列头首字节 0x90（0x90 = 关键帧+SEQUENCE_START）', ord(substr($hevcData, 0, 1)) === 0x90);
 check('HEVC 序列头 FourCC hvc1', substr($hevcData, 1, 4) === 'hvc1');
 check('HEVC 序列头含 hvcC', str_contains($hevcData, "\x01"));
-$hevcDep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_HEVC, 4, 1800, 1, $idr));
-check('HEVC IDR 产出 1 帧', count($hevcFrames) === 1, 'got ' . count($hevcFrames));
+$hevcDep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_HEVC, 5, 1800, 1, $idr));
+check('HEVC 两个访问单元产出 2 帧', count($hevcFrames) === 2, 'got ' . count($hevcFrames));
 $hevcFrameData = (string)$hevcFrames[0]['frame'];
 check('HEVC IDR 帧关键帧标记', ord(substr($hevcFrameData, 0, 1)) === 0x91);
 check('HEVC IDR 帧 FourCC hvc1', substr($hevcFrameData, 1, 4) === 'hvc1');
 check('HEVC IDR 帧跳过 VPS/SPS/PPS', !str_contains(substr($hevcFrameData, 8), $vps) && !str_contains(substr($hevcFrameData, 8), $sps));
 check('HEVC IDR 帧含 IDR NALU', str_contains(substr($hevcFrameData, 8), $idr));
-check('HEVC RTP 时间戳转毫秒', $hevcFrames[0]['pts'] === 20);
+check('首帧时间戳锚定到 0', $hevcFrames[0]['pts'] === 0 && $hevcFrames[0]['dts'] === 0);
+check('RTP 时间戳相对首帧换算毫秒', $hevcFrames[1]['pts'] === 10, 'got ' . $hevcFrames[1]['pts']);
 // CRA 也算关键帧
-$hevcDep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_HEVC, 5, 2700, 1, $idr2));
-check('HEVC CRA 帧关键帧标记', ord(substr((string)$hevcFrames[1]['frame'], 0, 1)) === 0x91);
+$hevcDep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_HEVC, 6, 2700, 1, $idr2));
+check('HEVC CRA 帧关键帧标记', ord(substr((string)$hevcFrames[2]['frame'], 0, 1)) === 0x91);
+check('CRA 帧时间戳 20ms', $hevcFrames[2]['pts'] === 20, 'got ' . $hevcFrames[2]['pts']);
 // 普通帧（非 IDR/CRA）
 $pFrame = chr(0x02) . chr(0x01) . "pframe";
-$hevcDep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_HEVC, 6, 3600, 1, $pFrame));
-check('HEVC 普通帧非关键帧标记', ord(substr((string)$hevcFrames[2]['frame'], 0, 1)) === 0xA1);
+$hevcDep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_HEVC, 7, 3600, 1, $pFrame));
+check('HEVC 普通帧非关键帧标记', ord(substr((string)$hevcFrames[3]['frame'], 0, 1)) === 0xA1);
 
 // HEVC FU-A：SPS 分两片（seq 1,2），PPS 单包（seq 3），IDR 分两片（seq 4,5）
 // FU Indicator 2 字节：F(1) + type(6)=49 + layer_id(6) + temporal_id_plus1(3)
@@ -685,11 +756,11 @@ $fuDep->setFrameHandler(function ($frame, $pts, $dts) use (&$fuFrames): void {
     $fuFrames[] = $frame;
 });
 // 先喂 VPS（单 NALU），FU-A SPS 分两片，PPS 单 NALU
-$fuDep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_HEVC, 1, 900, 1, chr(0x40) . "\x01")); // VPS
+$fuDep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_HEVC, 1, 900, 0, chr(0x40) . "\x01")); // VPS
 $fuDep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_HEVC, 2, 900, 0, $fuIndicator . $fuHeaderSps1 . "aaaa"));
 $fuDep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_HEVC, 3, 900, 0, $fuIndicator . $fuHeaderSps2 . "bbbb"));
 check('HEVC FU-A SPS 重组未完成不出帧', $fuFrames === [] && count($fuSeqs) === 0);
-$fuDep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_HEVC, 4, 900, 1, chr(0x44) . "\x01")); // PPS 单 NALU
+$fuDep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_HEVC, 4, 900, 1, chr(0x44) . "\x01")); // PPS 单 NALU（AU 末尾）
 check('HEVC FU-A SPS+PPS 就绪下发序列头', count($fuSeqs) === 1, 'got ' . count($fuSeqs));
 $fuDep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_HEVC, 5, 1800, 0, $fuIndicator . $fuHeaderIdr1 . "cccc"));
 $fuDep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_HEVC, 6, 1800, 1, $fuIndicator . $fuHeaderIdr2 . "dddd"));
@@ -697,6 +768,9 @@ check('HEVC FU-A IDR 重组产出 1 帧', count($fuFrames) === 1, 'got ' . count
 $fuFrameData = (string)$fuFrames[0];
 check('HEVC FU-A IDR 帧关键帧标记', ord(substr($fuFrameData, 0, 1)) === 0x91);
 check('HEVC FU-A IDR 帧含重组 NALU', str_contains(substr($fuFrameData, 8), "cccc"));
+// FU Indicator 首字节 0x62 的 bit0 是 layer_id 高位（0），不能误当 type 位：
+// 重组后的 NALU 头必须保持 type=20（IDR_W_RADL，0x28），不能变成 21（CRA_NUT，0x2a）。
+check('HEVC FU-A 重组 NALU 头保持 type=20', substr($fuFrameData, 12, 2) === "\x28\x01", 'got ' . bin2hex(substr($fuFrameData, 12, 2)));
 // 丢包：seq 7 开新分片，seq 9 跳号到达（丢 8），孤儿分片被丢弃
 $fuDep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_HEVC, 7, 2700, 0, $fuIndicator . $fuHeaderIdr1 . "eeee"));
 $fuDep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_HEVC, 9, 2700, 1, $fuIndicator . $fuHeaderIdr2 . "ffff"));
@@ -705,8 +779,8 @@ check('HEVC 丢包后 FU-A 缓冲被清空不产出帧', count($fuFrames) === 1,
 // HEVC STAP-A：两个 NALU 聚合（类型 1 与 2，避开 VPS/SPS/PPS 被缓存）
 $stap = chr(0x60) . pack('n', 1) . "\x02" . pack('n', 1) . "\x41";
 $stapDep = new RtpDepacketizer();
-$stapDep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_HEVC, 1, 900, 1, chr(0x40) . "\x01")); // VPS
-$stapDep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_HEVC, 2, 900, 1, chr(0x42) . "\x01")); // SPS
+$stapDep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_HEVC, 1, 900, 0, chr(0x40) . "\x01")); // VPS
+$stapDep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_HEVC, 2, 900, 0, chr(0x42) . "\x01")); // SPS
 $stapDep->feedRtp(smokeRtpPacket(RtpDepacketizer::PT_HEVC, 3, 900, 1, chr(0x44) . "\x01")); // PPS
 $stapFrames = [];
 $stapDep->setFrameHandler(function ($frame, $pts, $dts) use (&$stapFrames): void {
@@ -727,8 +801,8 @@ $dynamicPtFrames = [];
 $dynamicPtDep->setFrameHandler(function ($frame, $pts, $dts) use (&$dynamicPtFrames): void {
     $dynamicPtFrames[] = $frame;
 });
-$dynamicPtDep->feedRtp(smokeRtpPacket(96, 1, 900, 1, chr(0x40) . "\x01")); // VPS
-$dynamicPtDep->feedRtp(smokeRtpPacket(96, 2, 900, 1, chr(0x42) . "\x01")); // SPS
+$dynamicPtDep->feedRtp(smokeRtpPacket(96, 1, 900, 0, chr(0x40) . "\x01")); // VPS
+$dynamicPtDep->feedRtp(smokeRtpPacket(96, 2, 900, 0, chr(0x42) . "\x01")); // SPS
 $dynamicPtDep->feedRtp(smokeRtpPacket(96, 3, 900, 1, chr(0x44) . "\x01")); // PPS
 $dynamicPtDep->feedRtp(smokeRtpPacket(96, 4, 1800, 1, chr(0x26) . "\x01")); // IDR_NLP（type=19）
 check('动态 PT=96 映射 HEVC 后产出帧', count($dynamicPtFrames) === 1, 'got ' . count($dynamicPtFrames));
@@ -783,6 +857,7 @@ check('音频轨道 PT=97', $tracks[1]['payloadType'] === 97);
 check('音频轨道时钟 48000', $tracks[1]['clockRate'] === 48000);
 
 check('音频轨道 config', $tracks[1]['config'] === '1208');
+check('音频轨道未声明 sizelength 时为 0（走缺省）', $tracks[1]['sizeLength'] === 0 && $tracks[1]['indexLength'] === 0 && $tracks[1]['indexDeltaLength'] === 0);
 
 // H.265 RTSP SDP：codecName=H265、三个独立 sprop 属性
 $sdp265 = "v=0\r\n"
@@ -796,6 +871,14 @@ $sdp265 = "v=0\r\n"
     . "a=rtpmap:97 mpeg4-generic/48000/2\r\n"
     . "a=fmtp:97 config=1208;\r\n";
 $tracks265 = RtspClient::parseSdp($sdp265);
+// MediaMTX 的 AAC-hbr fmtp：带 sizelength/indexlength/indexdeltalength，解包器按这些宽度解析 AU 头
+$sdpAacHbr = "m=audio 0 RTP/AVP 97\r\n"
+    . "a=rtpmap:97 mpeg4-generic/44100/1\r\n"
+    . "a=fmtp:97 config=1208; indexdeltalength=3; indexlength=3; mode=AAC-hbr; profile-level-id=1; sizelength=13; streamtype=5\r\n";
+$tracksAacHbr = RtspClient::parseSdp($sdpAacHbr);
+check('AAC-hbr fmtp 解析 sizelength=13', $tracksAacHbr[0]['sizeLength'] === 13, json_encode($tracksAacHbr[0]));
+check('AAC-hbr fmtp 解析 indexlength=3', $tracksAacHbr[0]['indexLength'] === 3);
+check('AAC-hbr fmtp 解析 indexdeltalength=3', $tracksAacHbr[0]['indexDeltaLength'] === 3);
 check('H265 SDP 解析出 2 个轨道', count($tracks265) === 2, 'got ' . count($tracks265));
 check('H265 视频 codecName', $tracks265[0]['codecName'] === 'H265', 'got ' . $tracks265[0]['codecName']);
 check('H265 视频 PT=98', $tracks265[0]['payloadType'] === 98);
@@ -847,6 +930,14 @@ check('Digest nonce', str_contains($auth, 'nonce="' . $nonce . '"'));
 check('Digest uri', str_contains($auth, 'uri="' . $uri . '"'));
 check('Digest response 可复算', str_contains($auth, 'response="' . $expected . '"'), $auth);
 check('Digest response 非空', str_contains($auth, 'response="'));
+
+// Session 头 timeout 解析：保活周期取 timeout 的一半，服务端未声明时缺省 60 秒
+$parseTimeout = new ReflectionMethod(RtspClient::class, 'parseSessionTimeout');
+$parseTimeout->setAccessible(true);
+check('Session timeout=60', $parseTimeout->invoke(null, 'ABC123;timeout=60') === 60.0);
+check('Session timeout=30', $parseTimeout->invoke(null, 'ABC123;timeout=30') === 30.0);
+check('Session 无 timeout 缺省 60', $parseTimeout->invoke(null, 'ABC123') === 60.0);
+check('Session timeout 下限 5', $parseTimeout->invoke(null, 'ABC123;timeout=1') === 5.0);
 
 /**
  * 用 Annex-B 起始码包裹 NALU 列表。

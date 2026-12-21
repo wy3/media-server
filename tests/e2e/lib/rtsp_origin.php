@@ -118,10 +118,11 @@ if ($isHevc) {
         . "a=fmtp:96 packetization-mode=1; sprop-parameter-sets={$spsB64},{$ppsB64}\r\n";
     $videoPt = 96;
 }
+// AAC-hbr（RFC 3640）：fmtp 声明 AU 头位域宽度，与 MediaMTX/摄像头一致
 $sdp .= "m=audio 0 RTP/AVP 97\r\n"
     . "a=rtpmap:97 mpeg4-generic/48000/2\r\n"
     . "a=control:trackID=2\r\n"
-    . "a=fmtp:97 streamtype=5; profile-level-id=1; mode=AAC-hbr; config=1210;\r\n";
+    . "a=fmtp:97 streamtype=5; profile-level-id=1; mode=AAC-hbr; config=1210; sizelength=13; indexlength=3; indexdeltalength=3;\r\n";
 
 $server = @stream_socket_server("tcp://127.0.0.1:{$port}", $errno, $errstr);
 if ($server === false) {
@@ -138,10 +139,10 @@ if ($server === false) {
  * @param string $payload 载荷
  * @return string 完整包（含 $ 交织头）
  */
-function rtspInterleaved(int $channel, int $pt, int $seq, int $ts, string $payload): string
+function rtspInterleaved(int $channel, int $pt, int $seq, int $ts, string $payload, bool $marker = false): string
 {
     $b0 = (2 << 6);
-    $b1 = ($pt & 0x7f);
+    $b1 = ($pt & 0x7f) | ($marker ? 0x80 : 0);
     $rtp = chr($b0) . chr($b1) . chr(($seq >> 8) & 0xff) . chr($seq & 0xff)
         . chr(($ts >> 24) & 0xff) . chr(($ts >> 16) & 0xff) . chr(($ts >> 8) & 0xff) . chr($ts & 0xff)
         . str_repeat("\x00", 4) . $payload;
@@ -235,7 +236,8 @@ while (true) {
     $authed = false;
     $playing = false;
     $seq = 1;
-    $ts = 0;
+    $ts = 0;       // 视频 RTP 时间戳（90kHz）
+    $audioTs = 0;  // 音频 RTP 时间戳（48kHz 采样数，与视频时间轴独立）
     $buffer = '';
     $idrIndex = 0;
     $aacIndex = 0;
@@ -314,23 +316,32 @@ while (true) {
         // 参数集每个 GOP 重发，FU-A 分片完整重组为一个视频帧。
         $idr = $idrNalus[$idrIndex % count($idrNalus)];
         $idrIndex++;
+        // 参数集与 IDR 同属一个访问单元（同一 RTP 时间戳），仅最后一个包置 marker=1
         $paramSets = $isHevc ? [$vps, $sps, $pps] : [$sps, $pps];
+        $packets = [];
         foreach ($paramSets as $paramSet) {
-            fwrite($conn, rtspInterleaved(0, $videoPt, $seq, $ts, $paramSet));
-            $seq = ($seq + 1) % 65536;
+            $packets[] = $paramSet;
         }
         foreach (fuFragments($idr, $isHevc) as $frag) {
-            fwrite($conn, rtspInterleaved(0, $videoPt, $seq, $ts, $frag));
+            $packets[] = $frag;
+        }
+        $lastIndex = count($packets) - 1;
+        foreach ($packets as $i => $payload) {
+            fwrite($conn, rtspInterleaved(0, $videoPt, $seq, $ts, $payload, $i === $lastIndex));
             $seq = ($seq + 1) % 65536;
         }
         $ts += 18000; // 200ms @ 90kHz
 
-        // 音频：AAC raw 帧（RFC 3640 AU 封装）
+        // 音频：AAC raw 帧（RFC 3640 AAC-hbr：AU-headers-length(位) + 位域 AU 头 + AU 数据）
+        // 单个 AU：AU 头 = AU-size(13 位) + AU-Index(3 位) = 2 字节；AU-headers-length = 16 位
         $raw = $aacRaw[$aacIndex % count($aacRaw)];
         $aacIndex++;
-        $auPayload = pack('n', 1) . "\x00\x00" . pack('n', strlen($raw)) . $raw;
-        fwrite($conn, rtspInterleaved(1, 97, $seq, $ts, $auPayload));
+        $auSize = strlen($raw);
+        $auHeader = (($auSize & 0x1fff) << 3); // AU-Index = 0
+        $auPayload = pack('n', 16) . pack('n', $auHeader) . $raw;
+        fwrite($conn, rtspInterleaved(1, 97, $seq, $audioTs, $auPayload));
         $seq = ($seq + 1) % 65536;
+        $audioTs += 1024; // 1024 采样 @48kHz ≈ 21.33ms（取整采样）
     }
     fclose($conn);
 }

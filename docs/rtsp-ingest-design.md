@@ -59,7 +59,7 @@ flowchart LR
 |---|---|
 | `RtspSource` | 与 `HttpFlvSource` 同级：持有 `RtspClient` 与 `RemoteRelayPublisher`，实现 `start()/stop()/publisher()`，把连接事件映射为 `status` / `error` 事件 |
 | `RtspClient` | RTSP 信令状态机：`OPTIONS → DESCRIBE → SETUP → PLAY`，SDP 解析，Digest 认证，交织二进制帧收发，超时与断连 |
-| `RtpDepacketizer` | RTP 包解析：负载类型识别，FU-A 分片重组，STAP-A 聚合拆分，时间戳与序号提取 |
+| `RtpDepacketizer` | RTP 包解析与帧还原：负载类型识别，FU-A 分片重组，STAP-A 聚合拆分，按访问单元聚合，视频时间戳展开与重排，AAC-hbr 载荷拆分 |
 | `CodecConverter` | 从 `MpegTsDemuxer` 提取出的公共转换：Annex-B 起始码切分为 NALU、组装 avcC 序列头、ADTS 头剥离与 AAC 序列头构造 |
 
 `MpegTsDemuxer` 中被提取的逻辑（`splitAnnexB`、`emitAvcSequence`、`handleAudio` 的 ADTS 解析）改为调用 `CodecConverter`，行为保持不变，HLS 路径回归验证后 RTSP 复用同一份实现。
@@ -94,7 +94,7 @@ sequenceDiagram
 
 ## 5. RTP 解包
 
-RTP 头固定 12 字节 + 扩展。负载类型（PT）是动态协商值：同编号在不同流可代表不同编码（例如 MediaMTX 的 H.264 与 H.265 流都用 PT 96），因此解包器按 SDP 的 `a=rtpmap` 建立「PT → 编码」映射，再按编码分流；未映射的 PT（含 RTCP 包）忽略。
+RTP 包按负载类型（PT）分流。PT 是动态协商值：同编号在不同流可代表不同编码（例如 MediaMTX 的 H.264 与 H.265 流都用 PT 96），因此解包器按 SDP 的 `a=rtpmap` 建立「PT → 编码」映射；未映射的 PT（含 RTCP 包）忽略。音频 AAC 的 AU 头字段宽度来自 SDP fmtp 的 `sizelength` / `indexlength` / `indexdeltalength`（缺省 13/3/3）。
 
 | 编码（由 SDP rtpmap 映射） | 负载形态 | 处理 |
 |---|---|---|
@@ -116,16 +116,21 @@ H.265 RTP 负载三种形态（RFC 7798）：
 - **FU-A 分片**（NALU 头 0x4C）：`FU Indicator`（含 NALU 类型高 6 位）+ `FU Header`（S/E 位标记首尾分片），按序号重组为完整 NALU；丢包导致分片不完整时丢弃该帧并等待下一个 IDR
 - **STAP-A 聚合**（0x48）：多个 NALU 长度前缀拼接，拆成多个 NALU
 
-HEVC NALU 头为 2 字节：forbidden_zero_bit(1) + nal_unit_type(6) + nuh_layer_id(6) + nuh_temporal_id_plus1(3)。类型取 `(b0 >> 1) & 0x3F`，与 H.264 的单字节低 5 位完全不同。
+HEVC NALU 头为 2 字节：forbidden_zero_bit(1) + nal_unit_type(6) + nuh_layer_id(6) + nuh_temporal_id_plus1(3)。类型取 `(b0 >> 1) & 0x3F`，与 H.264 的单字节低 5 位完全不同。FU-A 重组时，`nuh_layer_id` 的高位只取 FU Indicator 首字节的 bit0（`b0 & 0x01`）：首字节 bit1 属于 nal_unit_type，误并入会把重组后的类型改掉（例如 IDR_W_RADL 20 变成 CRA_NUT 21）。
 
-重组出的 NALU 序列交给 `CodecConverter`：
+视频按**访问单元（AU）**产帧：同一 RTP 时间戳的多个 NALU 属于同一帧，必须等该 AU 的最后一个包（marker=1 或时间戳变化）再封装为单个 FLV 视频帧；逐包产帧会把一帧拆成多帧并产生重复时间戳。重组出的 NALU 序列交给 `CodecConverter`：
 
 1. H.264：遇到 SPS（类型 7）/ PPS（类型 8）时缓存；两者齐备且本会话未发过序列头时，构造 avcC 并作为 `AVC_PACKET_TYPE_SEQUENCE_HEADER` 视频帧下发（与 `MpegTsDemuxer::emitAvcSequence` 一致）
 2. H.265：遇到 VPS（类型 32）/ SPS（类型 33）/ PPS（类型 34）时缓存；三者齐备且本会话未发过序列头时，构造 hvcC 并作为 Enhanced RTMP 的 `HEVC_PACKET_TYPE_SEQUENCE_START` 视频帧下发
-3. IDR（类型 5）开新 GOP，标记关键帧；HEVC 的 IDR/CRA（类型 19/20/21）同理
-4. 其余 NALU 按 AVCC / HEVC 长度前缀拼接为帧，时间戳取 RTP 头 timestamp（90kHz 除以 1000 转毫秒），与 HLS 路径口径一致
+3. 参数集与 VCL NALU 在同一 AU 时，先登记参数集并下发序列头，再输出该 AU 的 VCL 帧；纯参数集 AU（无 VCL）只登记、不产帧
+4. 其余 NALU 按 AVCC / HEVC 长度前缀拼接为帧；H.264 中类型 5（IDR）、H.265 中类型 19/20/21（IDR/CRA）标记关键帧
 
-音频（RFC 3640，AAC）：每个 RTP 包为一个访问单元，载荷为 16 位长度前缀的 AU 序列 + 1 字节 AU-headers 长度。剥离后为 raw AAC 帧，与 `MpegTsDemuxer::handleAudio` 相同处理：首个帧构造 AAC 序列头（`AudioSpecificConfig`），后续帧为 raw AAC 帧，时间戳按 RTP timestamp 换算。
+RTP 头 timestamp 是 90kHz 的显示时间戳（PTS）且为 32 位计数，先按 32 位回绕展开，再锚定到首帧从 0 起算：
+
+- 若 PTS 单调（无 B 帧）：DTS = PTS，CTS = 0
+- 若发现 PTS 回跳（带 B 帧，解码顺序到达但显示顺序回跳）：先攒一个观察窗口估算帧间隔与解码延迟，之后按「输出序号 × 帧间隔」生成严格递增的 DTS，并把 PTS - DTS 作为正数 CTS 写入 FLV；不足一个窗口时由定时 tick 推进，流结束时强制输出剩余帧
+
+音频（RFC 3640，AAC-hbr，sdp fmtp `mode=AAC-hbr`）：一个 RTP 包可携带多个访问单元（AU）。载荷前 2 字节是 AU 头总位数（单位 bit），随后是按位域打包的 AU 头：首 AU 为 `AU-size(sizelength 位) + AU-Index(indexlength 位)`，后续 AU 为 `AU-size + AU-Index-Delta(indexdeltalength 位)`；AU 数据区按各 AU 头声明的 size 依次切分，每段为一个 raw AAC 帧。时间戳以包 RTP timestamp 为基准（32 位回绕展开后锚定到首帧），包内第 k 个 AU 的显示时间递增 1024 个采样。首个 AU 构造 AAC 序列头（`AudioSpecificConfig`），与 `MpegTsDemuxer::handleAudio` 相同处理。
 
 G.711（PCMU=0 / PCMA=8）：现有录像与浏览器播放链路只支持 AAC，不转码。`audioPolicy=use` 时在启动阶段解析 SDP 发现 G.711 即报错并提示改用 `ignore` 或在摄像头侧配置 AAC；`audioPolicy=ignore` 时只取视频轨道。
 
@@ -198,7 +203,7 @@ if ($type === 'rtsp') {
 |---|---|
 | 摄像头仅支持 UDP 传输 | 明确报错提示，不静默降级；UDP 传输后续按需扩展 |
 | 音频为 G.711 且策略为 use | 启动阶段报错，提示改策略或摄像头侧配置 AAC |
-| RTP 时间戳跳变 / 源端时间戳不连续 | 帧时间戳取 RTP 头值；跳变由播放端既有容忍逻辑处理，不额外补偿 |
+| RTP 时间戳跳变 / 源端时间戳不连续 | 32 位回绕按有符号差展开；首帧锚定到 0；带 B 帧的 PTS 回跳按观察窗口推导严格递增的 DTS 与非负 CTS，不直接透传 RTP 时间戳 |
 | 交织解析与信令文本混流 | 以 `$` 前缀 + 长度合法性判定二进制；解析失败即断线重连 |
 | 序列头只发一次 | 与 HLS 一致：会话内只发一次，重复 SPS/PPS/VPS 不重复下发 |
 | 代理环境 | TCP 交织走 `proxyHttp` CONNECT；代理不支持时按连接失败重连处理 |

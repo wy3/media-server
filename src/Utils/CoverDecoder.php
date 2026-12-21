@@ -181,7 +181,9 @@ final class CoverDecoder
         if ($codec == null) return null;
 
         $ctx = $avcodec->avcodec_alloc_context3($codec);
-        $extradata = $avutil->new('uint8_t[' . strlen($sequenceHeader) . ']', false);
+        // owned=true（默认）：由 PHP 管理内存生命周期，函数返回后自动释放。
+        // 若传 false，FFI 不持有该内存，GC 不会释放，每次解码泄漏一块 extradata。
+        $extradata = $avutil->new('uint8_t[' . strlen($sequenceHeader) . ']');
         \FFI::memcpy($extradata, $sequenceHeader, strlen($sequenceHeader));
         $ctx->extradata = \FFI::cast('uint8_t*', \FFI::addr($extradata));
         $ctx->extradata_size = strlen($sequenceHeader);
@@ -201,19 +203,23 @@ final class CoverDecoder
 
             $packet = $avcodec->new('AVPacket');
             \FFI::memset($packet, 0, \FFI::sizeof($packet));
-            $pktData = $avutil->new('uint8_t[' . strlen($nalu) . ']', false);
+            $pktData = $avutil->new('uint8_t[' . strlen($nalu) . ']');
             \FFI::memcpy($pktData, $nalu, strlen($nalu));
             $packet->data = \FFI::cast('uint8_t*', \FFI::addr($pktData));
             $packet->size = strlen($nalu);
             $packet->pts = $i;
 
             if ($avcodec->avcodec_send_packet($ctx, \FFI::addr($packet)) < 0) {
+                // data 由 PHP 侧分配，buf 为 null，unref 不会释放 PHP 内存；保留调用以对称清理
+                $avcodec->av_packet_unref(\FFI::addr($packet));
                 continue;
             }
             if ($avcodec->avcodec_receive_frame($ctx, $avframe) >= 0) {
                 $got = true;
+                $avcodec->av_packet_unref(\FFI::addr($packet));
                 break;
             }
+            $avcodec->av_packet_unref(\FFI::addr($packet));
         }
 
         if (!$got) {
@@ -254,6 +260,9 @@ final class CoverDecoder
                 $jpeg .= chr($encPacket->data[$i]);
             }
         }
+        // receive_packet 产出的 buf 由 libavcodec 分配（JPEG 数据），必须 unref 归还；
+        // 否则每帧泄漏约 30-50KB。这是此前 cover worker 内存持续增长的根因。
+        $avcodec->av_packet_unref(\FFI::addr($encPacket));
 
         $avcodec->avcodec_free_context(\FFI::addr($encCtx));
         // extradata 由 PHP 侧分配，free 前解除引用，避免 C 侧误 free PHP 内存

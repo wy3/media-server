@@ -67,6 +67,12 @@ final class RtspClient extends EventEmitter
     /** @var int 超时扫描定时器 id */
     private int $timer = 0;
 
+    /** @var int 会话保活定时器 id */
+    private int $keepaliveTimer = 0;
+
+    /** @var float 服务端声明的会话超时（秒），来自 SETUP 响应 Session 头的 timeout 参数，缺省 60 */
+    private float $sessionTimeout = 60.0;
+
     public function __construct(
         private readonly string $url,
         private readonly array $headers = [],
@@ -140,7 +146,7 @@ final class RtspClient extends EventEmitter
         $conn->onError = function (AsyncTcpConnection $conn, int $code, string $msg): void {
             $this->fail('connect error ' . $code . ': ' . $msg);
         };
-        $conn->onClose = function (): void {
+        $conn->onClose = function () use ($conn): void {
             if (!$this->stopped && $this->conn === $conn) {
                 // 服务端断开会话（如长时间运行后 RTSP session 超时）：
                 // 必须走 fail 触发上层重连，否则连接静默死亡、码率归 0。
@@ -162,7 +168,7 @@ final class RtspClient extends EventEmitter
             if ($this->playing && ($now - $this->lastActivity) > self::READ_TIMEOUT) {
                 $this->fail('read timeout');
             }
-        }, [], false);
+        }, [], true);
     }
 
     /**
@@ -261,7 +267,9 @@ final class RtspClient extends EventEmitter
         $this->pendingMethod = '';
         if ($method === 'SETUP' && isset($headers['session'])) {
             $session = (string)$headers['session'];
-            $this->sessionId = trim(explode(';', $session, 2)[0]);
+            $parts = explode(';', $session);
+            $this->sessionId = trim($parts[0]);
+            $this->sessionTimeout = self::parseSessionTimeout($session);
         }
         if ($method === 'DESCRIBE') {
             $base = (string)($headers['content-base'] ?? '');
@@ -278,6 +286,7 @@ final class RtspClient extends EventEmitter
             // 继续下一个轨道的 SETUP；全部完成则 PLAY
             $this->sendNextSetup();
         }
+        // OPTIONS / GET_PARAMETER 响应无需处理（收到即证明会话存活，lastActivity 已在 onMessage 更新）
         // OPTIONS / SETUP 在分支中已处理
     }
 
@@ -375,6 +384,16 @@ final class RtspClient extends EventEmitter
     {
         $this->playing = true;
         $this->lastActivity = microtime(true);
+        // 会话保活：服务端（如 MediaMTX 默认 60s）在 timeout 内收不到任何请求会销毁会话并断开连接。
+        // 播放期间客户端只收 RTP 不发请求，必须按 timeout 的一半周期发 GET_PARAMETER。
+        $this->keepaliveTimer = \Workerman\Timer::add($this->sessionTimeout / 2, function (): void {
+            if ($this->stopped || !$this->playing || $this->conn === null) {
+                return;
+            }
+            $this->sendRequest('GET_PARAMETER', $this->requestUri, [
+                'Session' => $this->sessionId,
+            ]);
+        });
         if ($onReady !== null) {
             $onReady();
         }
@@ -472,6 +491,9 @@ final class RtspClient extends EventEmitter
                     'spropVps' => '',
                     'spropSps' => '',
                     'spropPps' => '',
+                    'sizeLength' => 0,
+                    'indexLength' => 0,
+                    'indexDeltaLength' => 0,
                 ];
                 $currentIndex = count($tracks) - 1;
                 continue;
@@ -511,11 +533,37 @@ final class RtspClient extends EventEmitter
                         $tracks[$currentIndex]['spropSps'] = $value;
                     } elseif ($key === 'sprop-pps') {
                         $tracks[$currentIndex]['spropPps'] = $value;
+                    } elseif ($key === 'sizelength') {
+                        // AAC-hbr（RFC 3640）AU 头位域宽度：AU-size 位数
+                        $tracks[$currentIndex]['sizeLength'] = (int)$value;
+                    } elseif ($key === 'indexlength') {
+                        $tracks[$currentIndex]['indexLength'] = (int)$value;
+                    } elseif ($key === 'indexdeltalength') {
+                        $tracks[$currentIndex]['indexDeltaLength'] = (int)$value;
                     }
                 }
             }
         }
         return array_values(array_filter($tracks, fn($t) => $t['codecName'] !== ''));
+    }
+
+    /**
+     * 解析 SETUP 响应 Session 头里的 timeout 参数（秒）。
+     *
+     * Session 头形如 `<id>` 或 `<id>;timeout=60`；未声明 timeout 时按 RTSP 惯例缺省 60 秒。
+     * 服务端在该时间内收不到任何请求会销毁会话，保活周期取它的一半。
+     *
+     * @param string $session Session 头原值
+     * @return float 会话超时（秒），下限 5 秒避免异常值导致保活过频
+     */
+    private static function parseSessionTimeout(string $session): float
+    {
+        foreach (array_slice(explode(';', $session), 1) as $param) {
+            if (preg_match('/^\s*timeout\s*=\s*(\d+)/i', $param, $m) === 1) {
+                return max(5.0, (float)$m[1]);
+            }
+        }
+        return 60.0;
     }
 
     /**
@@ -531,9 +579,13 @@ final class RtspClient extends EventEmitter
             \Workerman\Timer::del($this->timer);
             $this->timer = 0;
         }
+        if ($this->keepaliveTimer > 0) {
+            \Workerman\Timer::del($this->keepaliveTimer);
+            $this->keepaliveTimer = 0;
+        }
         if ($this->playing && $this->conn !== null) {
             $this->cseq++;
-            $this->conn->send('TEARDOWN ' . $this->requestUri . ' RTSP/1.0' . "\r\nCSeq: " . $this->cseq . "\r\n\r\n");
+            $this->conn->send('TEARDOWN ' . $this->requestUri . ' RTSP/1.0' . "\r\nCSeq: " . $this->cseq . "\r\nSession: " . $this->sessionId . "\r\n\r\n");
         }
         $this->conn?->close();
         $this->conn = null;
@@ -553,6 +605,10 @@ final class RtspClient extends EventEmitter
         if ($this->timer > 0) {
             \Workerman\Timer::del($this->timer);
             $this->timer = 0;
+        }
+        if ($this->keepaliveTimer > 0) {
+            \Workerman\Timer::del($this->keepaliveTimer);
+            $this->keepaliveTimer = 0;
         }
         $this->emit('error', [$reason]);
         $this->conn?->close();

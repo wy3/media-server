@@ -61,6 +61,9 @@ final class RemoteRelayPublisher extends EventEmitter implements PublishStreamIn
     /** @var callable|null */
     private $statusHandler = null;
 
+    /** @var list<callable(): void> 注册完成回调（publish.req 成功、publisher 可接收帧后触发） */
+    private array $registeredHandlers = [];
+
     private bool $registered = false;
     private bool $closed = false;
     private bool $started = false;
@@ -96,6 +99,22 @@ final class RemoteRelayPublisher extends EventEmitter implements PublishStreamIn
     public function onStatus(callable $fn): void
     {
         $this->statusHandler = $fn;
+    }
+
+    /**
+     * 注册“发布注册完成”回调。
+     *
+     * 已注册时立即执行；用于把注册完成前暂存的帧补喂进发布链路
+     * （RTSP 的序列头通常先于 publish.req 的异步响应到达）。
+     *
+     * @param callable(): void $fn 回调
+     */
+    public function onRegistered(callable $fn): void
+    {
+        $this->registeredHandlers[] = $fn;
+        if ($this->registered) {
+            $fn();
+        }
     }
 
     public function sourceId(): string
@@ -154,6 +173,9 @@ final class RemoteRelayPublisher extends EventEmitter implements PublishStreamIn
             $this->registered = true;
             $this->started = false;
             $this->status('CONNECTING', 'publish registered');
+            foreach ($this->registeredHandlers as $handler) {
+                $handler();
+            }
         });
     }
 
@@ -303,6 +325,7 @@ final class RemoteRelayPublisher extends EventEmitter implements PublishStreamIn
             return;
         }
         $this->closed = true;
+        $this->registeredHandlers = [];
         if ($this->registered) {
             $this->emit('on_close');
             MediaServer::clearStreamShmLayout($this->path);
