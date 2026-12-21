@@ -427,6 +427,13 @@ class StreamRegistryControl
                 self::$dirty = true;
                 $conn->send(json_encode(['mid' => $mid, 'ok' => true]) . "\n");
                 self::ensureRecordTimer();
+                // 启动恢复的任务可能早于 worker 注册到达，此时被挂为 REASSIGNING；
+                // worker 刚注册即重试派发，避免一直等到下一次巡检。
+                foreach (array_keys(self::$recordTasks) as $pendingTaskId) {
+                    if ((self::$recordTasks[$pendingTaskId]['state'] ?? '') === 'REASSIGNING') {
+                        self::assignTask((string)$pendingTaskId);
+                    }
+                }
                 break;
 
             case 'record.load':
@@ -848,12 +855,19 @@ class StreamRegistryControl
         }
         $workerId = self::pickRecordWorker($taskId);
         if ($workerId === null) {
-            logger()->warning('[record] no available worker for {taskId}', ['taskId' => $taskId]);
+            // 启动时 restore() 会在 record worker 注册前恢复未完成任务并立即派发；
+            // 此时没有可用 worker 属正常瞬态，保持 REASSIGNING 等待 worker 注册后重试。
+            // 直接标记 FAILED 会让这些任务永久丢失，表现为启动必现 no available worker。
+            if (($task['state'] ?? '') !== 'REASSIGNING') {
+                logger()->warning('[record] no available worker for {taskId}', ['taskId' => $taskId]);
+            }
             $task = &self::$recordTasks[$taskId];
-            $task['state'] = 'FAILED';
+            $task['state'] = 'REASSIGNING';
+            $task['owner'] = '';
             $task['updatedAt'] = timestamp();
             unset($task);
             self::$dirty = true;
+            self::ensureRecordTimer();
             return;
         }
         $task = &self::$recordTasks[$taskId];
@@ -1001,8 +1015,12 @@ class StreamRegistryControl
                 }
             }
             foreach (self::$recordTasks as $taskId => $task) {
-                if ($task['state'] === 'ASSIGNING' && ($now * 1000 - $task['updatedAt']) > 10000) {
+                $state = $task['state'];
+                if ($state === 'ASSIGNING' && ($now * 1000 - $task['updatedAt']) > 10000) {
                     self::reassignTask($taskId);
+                } elseif ($state === 'REASSIGNING' && ($now * 1000 - $task['updatedAt']) > 2000) {
+                    // REASSIGNING 等待 worker；每 2 秒重试一次，直到有 worker 注册
+                    self::assignTask($taskId);
                 }
             }
         });
