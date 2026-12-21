@@ -41,9 +41,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && docker-php-ext-enable event \
     && rm -rf /var/lib/apt/lists/*
 
-COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
-
 WORKDIR /app
+# 用官方安装脚本获取 composer（走 HTTPS，不额外拉取 composer 镜像，规避 Docker Hub 认证超时）
+RUN curl -fsSL https://getcomposer.org/download/latest-stable/composer.phar -o /usr/local/bin/composer \
+    && chmod +x /usr/local/bin/composer
 COPY composer.json ./
 # composer.lock 被 .gitignore 排除，clone 后可能不存在；存在则复用，不存在则让 composer 解析
 COPY composer.lock* ./
