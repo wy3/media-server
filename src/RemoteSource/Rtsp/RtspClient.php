@@ -55,11 +55,27 @@ final class RtspClient extends EventEmitter
     /** @var string DESCRIBE 响应的 Content-Base，用于拼接相对 control URI */
     private string $contentBase = '';
 
+    /** @var string 当前等待响应的请求 URI（认证重试必须重发被拒绝的方法+URI） */
+    private string $pendingUri = '';
+
     /** @var string 请求 URI（DESCRIBE/SETUP/PLAY 共用，绝对 URL） */
     private string $requestUri = '';
 
     /** @var string Digest 认证凭据（user:pass），空=无认证 */
     private string $credentials = '';
+
+    /** Digest 认证质询缓存（含 server 一次性 nonce，后续请求必须按 method+uri 重算） */
+    /** @var array{realm: string, nonce: string, algorithm: string, qop: string}|null */
+    private ?array $digestChallenge = null;
+
+    /** @var array<string, true> 本次 401/407 已尝试过的认证方案，避免对同一失败请求无限重试 */
+    private array $triedAuthSchemes = [];
+
+    /** @var string 当前认证质询所属方案（digest / basic） */
+    private string $authScheme = '';
+
+    /** @var string 最近一次 SETUP 的 Transport 头，认证重试时复用 */
+    private string $lastSetupTransport = '';
 
     /** @var float 最后活动时间 */
     private float $lastActivity = 0.0;
@@ -250,21 +266,31 @@ final class RtspClient extends EventEmitter
             if ($p === false) {
                 continue;
             }
-            $headers[strtolower(trim(substr($line, 0, $p)))] = trim(substr($line, $p + 1));
+            $name = strtolower(trim(substr($line, 0, $p)));
+            $value = trim(substr($line, $p + 1));
+            // 同名头（如 WWW-Authenticate 同时返回 Digest 与 Basic）不能覆盖，
+            // 否则后一个 Basic 会盖掉 Digest，导致 Digest 认证永远匹配失败。
+            if (isset($headers[$name])) {
+                $headers[$name] .= "\n" . $value;
+            } else {
+                $headers[$name] = $value;
+            }
         }
 
         if ($code === 401 || $code === 407) {
-            $this->handleAuthChallenge($headers, $onReady);
+            $this->handleAuthChallenge($headers);
             return;
         }
-
-        if ($code < 200 || $code >= 300) {
-            $this->fail('rtsp ' . $code . ' ' . trim((string)($m[2] ?? '')));
+        if ($code >= 400) {
+            $this->fail('rtsp ' . $code . ' ' . trim((string)($m[2] ?? '')) . ' ' . $this->pendingUri);
             return;
         }
 
         $method = $this->pendingMethod;
         $this->pendingMethod = '';
+        $this->pendingUri = '';
+        // 已认证的请求成功后清除本轮尝试记录；下次 401 时重新按 Digest → Basic 协商。
+        $this->triedAuthSchemes = [];
         if ($method === 'SETUP' && isset($headers['session'])) {
             $session = (string)$headers['session'];
             $parts = explode(';', $session);
@@ -274,6 +300,23 @@ final class RtspClient extends EventEmitter
         if ($method === 'DESCRIBE') {
             $base = (string)($headers['content-base'] ?? '');
             $this->contentBase = $base !== '' ? $base : $this->requestUri;
+            $length = isset($headers['content-length']) ? (int)$headers['content-length'] : 0;
+            if ($length > 0) {
+                if (strlen($this->buffer) < $length) {
+                    $this->pendingMethod = 'DESCRIBE';
+                    return; // SDP body 未收齐，等待后续数据包
+                }
+                $sdp = substr($this->buffer, 0, $length);
+                $this->buffer = substr($this->buffer, $length);
+                $this->tracks = self::parseSdp($sdp);
+                if ($this->tracks === []) {
+                    $this->fail('no media tracks in SDP');
+                    return;
+                }
+                $this->emit('sdp', [$this->tracks]);
+                $this->setupTracks();
+                return;
+            }
         }
         if ($method === 'OPTIONS') {
             // OPTIONS 成功 → 发 DESCRIBE
@@ -291,7 +334,7 @@ final class RtspClient extends EventEmitter
     }
 
     /**
-     * DESCRIBE 成功：解析 SDP 并继续 SETUP。
+     * 解析 DESCRIBE 响应体（无 Content-Length 时的兼容路径）。
      */
     private function handleDescribeOk(): void
     {
@@ -400,27 +443,105 @@ final class RtspClient extends EventEmitter
     }
 
     /**
-     * Digest 认证挑战：解析 WWW-Authenticate 并重发 DESCRIBE。
+     * 解析 401/407 认证挑战并重发被拒绝的请求。
      *
-     * @param array<string, string> $headers
-     * @param callable|null $onReady
+     * 认证方案按 Digest → Basic 尝试：每轮只用本次挑战新给出的参数重发原方法+URI。
+     * 一旦某个方案返回非 401，就锁定该方案并用于后续所有请求；再次 401 时切换到下一个方案。
+     * 这同时满足一次性 nonce 设备和只支持 Basic 的设备。
+     *
+     * @param array<string, string> $headers 响应头（同名头已用 \n 聚合）
      */
-    private function handleAuthChallenge(array $headers, ?callable $onReady): void
+    private function handleAuthChallenge(array $headers): void
     {
-        $challenge = $headers['www-authenticate'] ?? $headers['proxy-authenticate'] ?? '';
-        if ($this->credentials === '' || !preg_match('/Digest\s+realm="([^"]*)",\s*nonce="([^"]*)"/', $challenge, $m)) {
+        if ($this->credentials === '') {
             $this->fail('auth required but no credentials');
             return;
         }
-        $authorization = self::digestAuthorization('DESCRIBE', $this->requestUri, $this->credentials, $m[1], $m[2]);
-        $this->sendRequest('DESCRIBE', $this->requestUri, [
-            'Accept' => 'application/sdp',
-            'Authorization' => $authorization,
-        ]);
+        $method = $this->pendingMethod !== '' ? $this->pendingMethod : 'DESCRIBE';
+        $uri = $this->pendingUri !== '' ? $this->pendingUri : $this->requestUri;
+        $headName = ($this->pendingMethod === 'GET_PARAMETER' || $this->pendingUri !== $this->requestUri)
+            && isset($headers['proxy-authenticate']) ? 'proxy-authenticate' : 'www-authenticate';
+        $challenge = $headers[$headName] ?? $headers['www-authenticate'] ?? $headers['proxy-authenticate'] ?? '';
+
+        $digest = null;
+        // 摄像头（如海康）同时返回 Digest 与 Basic，Basic 响应可作为 Digest 失效后的备用方案。
+        $basic = false;
+        foreach (explode("\n", $challenge) as $line) {
+            if (preg_match('/^Digest\s+/i', $line) === 1) {
+                $fields = self::parseChallengeFields($line);
+                if (isset($fields['realm'], $fields['nonce'])) {
+                    $digest = [
+                        'realm' => $fields['realm'],
+                        'nonce' => $fields['nonce'],
+                        'algorithm' => $fields['algorithm'] ?? 'MD5',
+                        'qop' => $fields['qop'] ?? '',
+                    ];
+                }
+            } elseif (preg_match('/^Basic\s+/i', $line) === 1) {
+                $basic = true;
+            }
+        }
+
+        // 已经认证成功过的方案再次收到 401：凭据失效或 nonce 一次性失效，换另一个方案重试。
+        if ($this->authScheme !== '' && !isset($this->triedAuthSchemes[$this->authScheme])) {
+            $this->triedAuthSchemes[$this->authScheme] = true;
+            $this->authScheme = '';
+        }
+
+        $retryHeaders = [];
+        if ($digest !== null && !isset($this->triedAuthSchemes['digest'])
+            && strtoupper($digest['algorithm']) === 'MD5' && $digest['qop'] === '') {
+            $this->triedAuthSchemes['digest'] = true;
+            $this->digestChallenge = $digest;
+            $this->authScheme = 'digest';
+            $retryHeaders['Authorization'] = self::digestAuthorization(
+                $method, $uri, $this->credentials, $digest['realm'], $digest['nonce']
+            );
+        } elseif ($basic && !isset($this->triedAuthSchemes['basic'])) {
+            $this->triedAuthSchemes['basic'] = true;
+            $this->authScheme = 'basic';
+            $this->digestChallenge = null;
+            $retryHeaders['Authorization'] = 'Basic ' . base64_encode($this->credentials);
+        } else {
+            $this->fail('auth failed after trying all offered schemes');
+            return;
+        }
+
+        // 重发被拒绝的请求而不是固定 DESCRIBE，否则 OPTIONS 的 401 会让后续请求全部错位。
+        $authHeaders = $retryHeaders;
+        if ($method === 'DESCRIBE') {
+            $authHeaders['Accept'] = 'application/sdp';
+        } elseif ($method === 'SETUP' && $this->lastSetupTransport !== '') {
+            $authHeaders['Transport'] = $this->lastSetupTransport;
+        } elseif ($method === 'SETUP' || $method === 'PLAY' || $method === 'GET_PARAMETER'
+            || $method === 'TEARDOWN' || $method === 'PAUSE') {
+            if ($this->sessionId !== '') {
+                $authHeaders['Session'] = $this->sessionId;
+            }
+        }
+        $this->sendRequest($method, $uri, $authHeaders);
     }
 
     /**
-     * 计算 Digest 认证头（MD5）。
+     * 解析认证挑战字段（支持引号/裸值、任意顺序）。
+     *
+     * @param string $line WWW-Authenticate 单条头值
+     * @return array<string, string> 字段名（小写）到值
+     */
+    private static function parseChallengeFields(string $line): array
+    {
+        $fields = [];
+        if (preg_match_all('/([a-zA-Z0-9_-]+)\s*=\s*("([^"]*)"|([^,\s]+))/', $line, $matches, PREG_SET_ORDER) === 0) {
+            return $fields;
+        }
+        foreach ($matches as $match) {
+            $fields[strtolower($match[1])] = $match[3] !== '' ? $match[3] : $match[4];
+        }
+        return $fields;
+    }
+
+    /**
+     * 计算 RFC 2069 Digest 认证头（MD5，无 qop）。
      *
      * response = md5(HA1:nonce:HA2)，HA1 = md5(user:realm:pass)，HA2 = md5(method:uri)。
      *
@@ -452,9 +573,25 @@ final class RtspClient extends EventEmitter
     {
         $this->cseq++;
         $this->pendingMethod = $method;
+        $this->pendingUri = $uri;
+        if ($method === 'SETUP' && isset($headers['Transport'])) {
+            $this->lastSetupTransport = (string)$headers['Transport'];
+        }
         $request = $method . ' ' . $uri . ' RTSP/1.0' . "\r\n";
         $request .= 'CSeq: ' . $this->cseq . "\r\n";
         $request .= 'User-Agent: media-server-relay/1.0' . "\r\n";
+        // 服务器要求每个请求都带 Authorization；Digest 的 response 与 method+uri 绑定，
+        // 因此必须按当前请求实时计算，不能复用上一个请求的认证头。
+        if ($this->credentials !== '' && !isset($headers['Authorization'])) {
+            if ($this->authScheme === 'digest' && $this->digestChallenge !== null) {
+                $digest = $this->digestChallenge;
+                $headers['Authorization'] = self::digestAuthorization(
+                    $method, $uri, $this->credentials, $digest['realm'], $digest['nonce']
+                );
+            } elseif ($this->authScheme === 'basic') {
+                $headers['Authorization'] = 'Basic ' . base64_encode($this->credentials);
+            }
+        }
         foreach ($headers as $name => $value) {
             $request .= $name . ': ' . $value . "\r\n";
         }

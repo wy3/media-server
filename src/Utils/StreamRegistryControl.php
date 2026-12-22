@@ -331,6 +331,12 @@ class StreamRegistryControl
                 $shm['slotSize'] = $shmLayout['slotSize'];
                 $role = (string)($msg['role'] ?? 'ingest');
                 self::$streams[$path] = ['pid' => $pid, 'ts' => microtime(true), 'shm' => $shm, 'role' => $role];
+                // 拉流配置默认不自动录像：仅当对应配置显式开启 autoRecord 才创建录像任务。
+                // 已有显式录像开关记录（用户手动开/关或保存配置写入）优先，不覆盖。
+                if ($role === 'relay') {
+                    $relaySource = self::$relayManager?->sourceByLocalPath($path);
+                    self::initRelayRecordSwitch($path, !empty($relaySource['autoRecord']));
+                }
                 // 登记到共享内存目录：消费进程从此处读取权威布局。
                 self::shmDirectory()?->register(
                     $path,
@@ -598,8 +604,25 @@ class StreamRegistryControl
                 break;
 
             case 'admin.relay.save':
-                $result = self::$relayManager?->save(is_array($msg['source'] ?? null) ? $msg['source'] : [])
+                $relayPayload = is_array($msg['source'] ?? null) ? $msg['source'] : [];
+                $relayId = trim((string)($relayPayload['id'] ?? ''));
+                $beforeRelay = $relayId !== '' ? (self::$relayManager?->findById($relayId)) : null;
+                $oldAutoRecord = $beforeRelay !== null ? (bool)($beforeRelay['autoRecord'] ?? false) : false;
+                $oldLocalPath = $beforeRelay !== null ? (string)$beforeRelay['localPath'] : '';
+                $result = self::$relayManager?->save($relayPayload)
                     ?? ['ok' => false, 'reason' => 'relay manager unavailable'];
+                if (($result['ok'] ?? false) === true) {
+                    $afterRelay = $relayId !== '' ? (self::$relayManager?->findById($relayId)) : null;
+                    $newAutoRecord = $afterRelay !== null ? (bool)($afterRelay['autoRecord'] ?? false) : false;
+                    $newLocalPath = $afterRelay !== null ? (string)$afterRelay['localPath'] : '';
+                    // 仅当 autoRecord 实际变化时同步录像开关；未变化则保留直播列表里用户手动开关的状态。
+                    if ($newLocalPath !== '' && ($oldLocalPath !== $newLocalPath || $oldAutoRecord !== $newAutoRecord)) {
+                        if ($oldLocalPath !== '' && $oldLocalPath !== $newLocalPath) {
+                            self::setRecordSwitch($oldLocalPath, false);
+                        }
+                        self::setRecordSwitch($newLocalPath, $newAutoRecord);
+                    }
+                }
                 $conn->send(json_encode(array_merge(['mid' => $mid], $result)) . "\n");
                 break;
 
@@ -612,6 +635,8 @@ class StreamRegistryControl
                     // 主动清理本地流表：不依赖 relay worker 回传 publish.end，
                     // 避免删除配置后直播列表残留。
                     self::removeStream($removePath, 0, false);
+                    unset(self::$recordSwitches[$removePath]);
+                    self::$dirty = true;
                 }
                 $conn->send(json_encode(array_merge(['mid' => $mid], $result)) . "\n");
                 break;
@@ -702,6 +727,21 @@ class StreamRegistryControl
     private static function isRecordDisabled(string $path): bool
     {
         return (self::$recordSwitches[$path] ?? 1) === 0;
+    }
+
+    /**
+     * 按拉流配置的 autoRecord 初始化某路本地流的录像开关（仅当尚未显式设置时）。
+     *
+     * @param string $path 本地流路径
+     * @param bool $autoRecord 拉流配置的自动录像开关
+     */
+    private static function initRelayRecordSwitch(string $path, bool $autoRecord): void
+    {
+        if (isset(self::$recordSwitches[$path])) {
+            return;
+        }
+        self::$recordSwitches[$path] = $autoRecord ? 1 : 0;
+        self::$dirty = true;
     }
 
     /**
@@ -935,12 +975,18 @@ class StreamRegistryControl
 
         $rejects = (self::$assignRejects[$taskId] ?? 0) + 1;
         self::$assignRejects[$taskId] = $rejects;
-        if ($rejects >= self::MAX_ASSIGN_REJECT) {
-            logger()->error('[record] task {taskId} assign rejected {n} times, mark FAILED', ['taskId' => $taskId, 'n' => $rejects]);
+        $reason = (string)($msg['reason'] ?? '');
+        // 流不存在（残留任务/流已结束）属于确定性失败：重试不会成功，
+        // 直接标记 FAILED，避免每 2 秒无限重派刷爆 worker 与日志。
+        if ($reason === 'STREAM_NOT_FOUND' || $rejects >= self::MAX_ASSIGN_REJECT) {
+            logger()->error('[record] task {taskId} assign rejected ({reason}), mark FAILED', [
+                'taskId' => $taskId, 'reason' => $reason !== '' ? $reason : 'rejected',
+            ]);
             $task = &self::$recordTasks[$taskId];
             $task['state'] = 'FAILED';
             $task['updatedAt'] = timestamp();
             unset($task);
+            unset(self::$assignRejects[$taskId]);
             self::$dirty = true;
             return;
         }

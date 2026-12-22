@@ -8,7 +8,7 @@
 [![Latest Release](https://img.shields.io/github/v/release/wy3/media-server?color=green)](https://github.com/wy3/media-server/releases)
 [![Website](https://img.shields.io/badge/website-wy3.github.io%2Fmedia--server-2563eb)](https://wy3.github.io/media-server/)
 
-> 基于 [Workerman](https://www.workerman.net) 实现的 PHP 流媒体服务器：RTMP / HTTP-FLV / WS-FLV 推流接入，RTMP / HTTP-FLV / WS-FLV 播放，fMP4 录像与指定时间回放，服务端封面截图，内置管理后台。
+> 基于 [Workerman](https://www.workerman.net) 实现的 PHP 流媒体服务器：RTMP / HTTP-FLV / WS-FLV 推流接入，RTMP / HTTP-FLV / WS-FLV 播放，RTSP / HTTP-FLV / WS-FLV / HLS 远端拉流，录像与指定时间回放，服务端封面截图，内置管理后台。
 
 📺 项目主页（含界面预览与压测数据）：https://wy3.github.io/media-server/zh/ · [English](https://wy3.github.io/media-server/)
 
@@ -59,11 +59,13 @@
 
 ### 远端拉流配置（实验性）
 
-`relay` 进程可将远端 HTTP-FLV、WS-FLV 或 HLS 地址拉取为本机直播流：
+`relay` 进程可将远端 RTSP、HTTP-FLV、WS-FLV 或 HLS 地址拉取为本机直播流：
 
-- 在「拉流配置」页面新增、编辑、启动、停止或删除配置，支持按协议、本地流路径、音频策略和全局代理设置
+- 在「拉流配置」页面新增、编辑、启动、停止或删除配置，支持协议、本地流路径、自动录像和全局代理设置
+- RTSP 支持 Digest 与 Basic 认证；源端接受 Basic 时会使用 Basic 完成握手
 - 本地流复用现有的播放、录像与封面截图流程；配置与运行状态保存在 SQLite 中
 - 服务启动后可自动拉流；状态、最近错误和最近连接时间显示在列表中
+- 远端拉流的自动录像默认关闭，可在每条配置中单独开启；直播列表中的手动录像开关仍然生效
 - 通过 `MP_RELAY_COUNT` 设置拉流 worker 数
 ### 录像（实验性）
 
@@ -73,23 +75,27 @@
 - 纯视频流、纯音频流、音视频流均可录制
 - 每个分段自带完整 `moov`，可单独播放，也可被 `ffprobe` / 浏览器直接解析
 - 分段索引存于 SQLite（`recordings.db`，WAL 模式），支持按推流路径检索
+- 录像页按推流路径聚合展示，支持按单路或全部清理录像
 
-### Time-range playback (experimental)
+### 指定时间回放（实验性）
 
 回放运行在独立的 playback 进程池，默认端口 18082，与管理后台分离。慢客户端不会影响管理后台或直播分发。
 
 - `GET /playback/{publishPath}?start={毫秒}&end={毫秒}`
 - `start` / `end` 为毫秒墙钟时间戳；省略 `end` 表示播放到末尾
-- 服务端跨分段切片并重新封装为新的 fMP4，以 `video/mp4` 流式返回
+- 服务端跨分段切片，把所选范围重新封装为标准 MP4（`ftyp + moov[完整样本表] + mdat`），以 `video/mp4` 返回
+- `mvhd`、`tkhd` 和 `mdhd` 写入输出时长，标准播放器可获得可拖动的时间轴
+- 响应支持 HTTP Range 请求：`Accept-Ranges: bytes`，按需返回 `206 Partial Content`
 - 视频从 `start` 之前最近的关键帧起播，音频起点跟随视频关键帧，保证音画时长一致
 - 分段边界按解码时间轴连续续接
 - `mdat` 数据按块从源分段文件流式发送，内存占用与回放时长无关
+- 管理后台播放器使用原生 `<video src>`，无需 Media Source Extensions
 
 ### 管理后台
 
 - 入口：`http://<host>:18099/admin/`
 - Token 登录鉴权（进程内 token，默认有效期 24 小时，服务重启后失效）
-- 面板：仪表盘、直播管理（实时码率、流详情、封面放大与自动更新）、录像管理（含指定时间回放）、拉流配置、系统设置
+- 面板：仪表盘、直播管理（实时码率、流详情、封面放大与自动更新）、录像管理（按流聚合、清理与指定时间回放）、拉流配置（含 RTSP 与自动录像）、系统设置
 - 所有固定文案均由 i18n 资源提供，包括拉流任务状态；中英文切换后界面即时更新
 - 中英双语界面，右上角切换语言，选择记录在浏览器 localStorage
 
@@ -230,7 +236,7 @@ record/
 GET http://127.0.0.1:18082/playback/live/stream?start=1788165249473&end=1788165554005
 ```
 
-响应为带 `Content-Length` 的 `video/mp4`，可直接赋给 `<video src>`。
+响应为标准 MP4 文件，包含 `Content-Type: video/mp4`、`Accept-Ranges: bytes` 和 `Content-Length`。它支持 HTTP Range 请求，可直接赋给 `<video src>`。`mvhd`、`tkhd` 和 `mdhd` 会写入输出时长，浏览器因此可获得可拖动的时间轴。
 
 ## 管理 API
 
@@ -253,19 +259,21 @@ X-Auth-Token: <token>
 | `getServerStats` | 运行时长、推流/播放数、内存占用 | `[]` |
 | `listPushStream` | 直播流列表，可按路径过滤 | `[path?]` |
 | `listRecordFiles` | 录像分段列表，可按路径过滤 | `[path?]` |
+| `listRecordStreams` | 按推流路径聚合的录像列表 | `[]` |
+| `clearRecordings` | 删除某路或全部录像的分段文件与索引 | `[path?]` |
 | `getPlayStreamCount` | 各路径的播放连接数 | `[path?]` |
 | `getSettings` | 当前配置（不含敏感信息） | `[]` |
 | `adminRecordSet` | 设置某路流的录像开关 | `[{path, enabled}]` |
 | `adminRecordList` | 列出所有显式录像开关 | `[]` |
 | `listRelaySources` | 列出远端拉流配置及运行状态 | `[]` |
-| `saveRelaySource` | 新增或修改拉流配置 | `[{source}]` |
+| `saveRelaySource` | 新增或修改拉流配置，支持 `autoRecord` | `[{source}]` |
 | `removeRelaySource` | 删除拉流配置 | `[{id}]` |
 | `startRelaySource` / `stopRelaySource` | 启动或停止拉流任务 | `[{id}]` |
 | `getProxyUrl` / `setProxyUrl` | 读取或设置全局 HTTP 代理 | `[]` / `[{proxyUrl}]` |
 | `listCovers` | 封面索引（`path` → `{file, generatedAt, source}`） | `[]` |
 | `refreshCover` | 通知封面进程立即为某路流截图 | `[{path}]` |
 
-录像任务由 control 统一分配，同一路流同一时间只有一个录像执行者；任务带会话标识和版本，执行进程故障时会重新分配。按流录像开关状态持久化在 SQLite，服务重启后保留。
+录像任务由 control 统一分配，同一路流同一时间只有一个录像执行者；任务带会话标识和版本，执行进程故障时会重新分配。按流录像开关状态持久化在 SQLite，服务重启后保留。拉流配置提供 `autoRecord` 开关：开启后，拉流产生的本地流默认开始录像；关闭后保持不录像，除非在直播列表中手动开启。
 
 封面图片以静态文件形式提供：`/covers/<文件名>.jpg`。文件名由推流路径按与录像目录相同的白名单规则生成，路由只接受 `^[A-Za-z0-9_\-\.]+$` 的文件名，防止路径穿越。
 
@@ -356,7 +364,7 @@ php tests/e2e/run.php push pull    # 只运行指定组
 | `admin` | 管理后台：登录鉴权（401/200/token）、流列表、统计、踢出推流 |
 | `record` | 录像进程：按流开关、多 worker 单 owner、故障重派 epoch、playback 回放 |
 | `cover` | 截图进程：H.264/H.265 推流自动截图、手动刷新、封面索引 |
-| `relay` | 远端源拉流：HTTP-FLV / WS-FLV / HLS 配置、启动、停止与本地流产出 |
+| `relay` | 远端源拉流：RTSP / HTTP-FLV / WS-FLV / HLS 配置、启动、停止与本地流产出 |
 
 每组用例流程：启动所需进程（control/ingest/play/record/cover）→ ffmpeg 推流 → 拉流或查询 → ffprobe/ffmpeg 校验 → 清理进程。H.265 推流走 legacy codecId=12（ffmpeg 6.x 的 `-flvflags enhanced_rtmp` 不可用，服务端对 legacy 与 Enhanced 均按 HEVC 解析）。
 
@@ -396,8 +404,8 @@ src/
 ├── MediaReader/  FLV 标签解析（AVC/AAC/HEVC 包）
 ├── Process/      各角色 worker 入口（control/ingest/play/record/cover/relay/admin/playback）
 ├── PushServer/   推流/播放流接口
-├── Recorder/     fMP4 封装与录像、回放切片、MP4 解析、SQLite 索引
-├── RemoteSource/ 远端源拉流（HTTP-FLV / WS-FLV / HLS）与配置存储
+├── Recorder/     fMP4 录像、标准 MP4 封装、回放切片、MP4 解析、SQLite 索引
+├── RemoteSource/ 远端源拉流（RTSP / HTTP-FLV / WS-FLV / HLS）与配置存储
 ├── Rtmp/         RTMP 协议处理
 └── Utils/        二进制/HTTP/WS 工具、共享内存帧总线与流目录
 public/admin/     管理后台 SPA（Vue 3 构建产物，静态文件）
@@ -417,12 +425,13 @@ record/           录像输出目录（已 git 忽略）
 - H.265 推流在 FFmpeg 6.x 下走 legacy FLV `codecId=12` 即可；FFmpeg 7.x 仅在需要 Enhanced RTMP `hvc1` 封装时才必需
 - 多进程部署：control / ingest / play / record / cover / relay / admin / playback 各为单用途 worker；增加 play worker 扩展拉流，增加 ingest worker 扩展推流
 - 远端源拉流与按时间回放为实验性功能；HLS 拉流依赖远端分片的稳定性
+- RTSP 认证支持 Digest 与 Basic；需要其它认证方式的源暂不支持
 - 录像与指定时间回放为实验性功能（任务调度、按流开关、独立回放进程池），不参与上面的容量基准测试（基准测试关闭录像）
 - 封面截图仅支持 Linux（依赖 FFI + libav），其它平台请设 `MP_COVER_COUNT=0`。H.265 封面每次截图需要连续送入多帧，因为解码器有重排序缓冲
 - 时延测试方法精度有限（±30ms），仅能检测数量级劣化，不能用于精细对比
 - 推流过程中增删轨道未做处理（中途切换轨道会损坏当前分段）
 - 回放请求的样本表在内存中构建，超长时间范围建议限制 `end`，避免内存与耗时膨胀
-- 部分播放器可能存在加载缓慢或播放异常
+- 回放输出为标准 MP4，可边下载边播放，也可由原生 `<video src>` 播放；不支持字节范围请求的客户端可能需要接收完整响应
 - 特定环境下可能出现内存溢出，生产环境请配合进程守护与监控
 
 ## 致谢

@@ -68,6 +68,305 @@ class Mp4Muxer
     }
 
     /**
+     * 生成标准 MP4 的 ftyp+moov 头部（不含 mdat 数据）。
+     *
+     * 与 buildStandardMp4 配套：先发头部让播放器初始化，再流式发 mdat。
+     *
+     * @return array{header:string, mdatDataStart:int, videoSizes:list<int>, audioSizes:list<int>}
+     */
+    public static function buildMp4Header(
+        array $video,
+        array $audio,
+        array $videoSamples,
+        array $audioSamples
+    ): array {
+        $isHEVC = ($video['codec'] ?? 'h264') === 'h265';
+        $ftyp = $isHEVC ? self::ftypHEVC() : self::ftyp();
+
+        $videoTrackId = isset($video['codec']) ? self::VIDEO_TRACK_ID : 0;
+        $audioTrackId = isset($audio['esds']) ? self::AUDIO_TRACK_ID : 0;
+        $trackCount = ($videoTrackId ? 1 : 0) + ($audioTrackId ? 1 : 0);
+
+        $totalDuration = 0;
+        foreach ($videoSamples as $s) {
+            $totalDuration = max($totalDuration, (int)$s['dts']);
+        }
+        if ($totalDuration > 0) $totalDuration += 40;
+        foreach ($audioSamples as $s) {
+            $totalDuration = max($totalDuration, (int)$s['dts']);
+        }
+
+        $moov = self::mvhd($trackCount, $totalDuration);
+        if ($videoTrackId) {
+            $moov .= self::standardVideoTrak($video, $videoSamples);
+        }
+        if ($audioTrackId) {
+            $moov .= self::standardAudioTrak($audio, $audioSamples);
+        }
+
+        $videoSizes = array_map(fn($s) => (int)$s['size'], $videoSamples);
+        $audioSizes = array_map(fn($s) => (int)$s['size'], $audioSamples);
+        $videoOffset = array_sum($videoSizes);
+        $audioBase = $videoOffset;
+        $moov = self::box('moov', $moov);
+        $mdatDataStart = strlen($ftyp) + strlen($moov) + 8;
+        $moov = self::patchStco($moov, $mdatDataStart, $videoSamples, $audioSamples, $audioBase);
+
+        return [
+            'header' => $ftyp . $moov . pack('N', 0) . 'mdat', // 占位 mdat 头，长度稍后回填
+            'mdatDataStart' => $mdatDataStart,
+            'videoSizes' => $videoSizes,
+            'audioSizes' => $audioSizes,
+        ];
+    }
+
+    /**
+     * 生成标准 MP4（ftyp + moov[完整样本表] + mdat），供浏览器原生 <video src> 边下边播。
+     *
+     * 与 fMP4 的区别：moov 里 stbl 携带完整 stts/stsc/stsz/stco 样本表，
+     * 播放器无需 MSE 即可定位全部样本；mdat 紧随其后。
+     *
+     * @param array{codec?:string,avcC?:string,hvcC?:string,width?:int,height?:int} $video
+     * @param array{esds?:string,channels?:int,samplerate?:int} $audio
+     * @param array<int, array{dts:int,dur:int,cts:int,size:int,key?:bool,offset:int,file:string}> $videoSamples
+     * @param array<int, array{dts:int,dur:int,size:int,offset:int,file:string}> $audioSamples
+     * @return string ftyp + moov + mdat
+     */
+    public static function buildStandardMp4(
+        array $video,
+        array $audio,
+        array $videoSamples,
+        array $audioSamples
+    ): string {
+        $isHEVC = ($video['codec'] ?? 'h264') === 'h265';
+        $ftyp = $isHEVC ? self::ftypHEVC() : self::ftyp();
+
+        $videoTrackId = isset($video['codec']) ? self::VIDEO_TRACK_ID : 0;
+        $audioTrackId = isset($audio['esds']) ? self::AUDIO_TRACK_ID : 0;
+        $trackCount = ($videoTrackId ? 1 : 0) + ($audioTrackId ? 1 : 0);
+
+        // 先构建 moov（不含 stco 偏移），再构建 mdat，最后回填 stco 绝对偏移。
+        // stco 偏移 = ftyp + moov + mdat 头 + 样本在 mdat 内的累计偏移。
+        $totalDuration = 0;
+        foreach ($videoSamples as $s) {
+            $totalDuration = max($totalDuration, (int)$s['dts']);
+        }
+        if ($totalDuration > 0) $totalDuration += 40;
+        foreach ($audioSamples as $s) {
+            $totalDuration = max($totalDuration, (int)$s['dts']);
+        }
+
+        $moov = self::mvhd($trackCount, $totalDuration);
+        if ($videoTrackId) {
+            $moov .= self::standardVideoTrak($video, $videoSamples);
+        }
+        if ($audioTrackId) {
+            $moov .= self::standardAudioTrak($audio, $audioSamples);
+        }
+
+        $moov = self::box('moov', $moov);
+
+        // mdat：视频样本全部写入，音频样本全部写入
+        $mdatData = '';
+        foreach ($videoSamples as $s) {
+            $mdatData .= self::readSample($s['file'], $s['offset'], $s['size']);
+        }
+        foreach ($audioSamples as $s) {
+            $mdatData .= self::readSample($s['file'], $s['offset'], $s['size']);
+        }
+        $mdat = self::box('mdat', $mdatData);
+
+        // mdat 数据区在文件中的绝对偏移 = ftyp 长度 + moov 长度 + 8（mdat box 头）
+        $mdatDataStart = strlen($ftyp) + strlen($moov) + 8;
+        // 回填 stco：视频样本 offset 相对 mdat 数据区起点
+        $videoOffset = 0;
+        foreach ($videoSamples as $s) {
+            $videoOffset += (int)$s['size'];
+        }
+        // 视频样本在 mdat 内连续，音频样本紧随其后
+        $audioBase = $videoOffset;
+        $moov = self::patchStco($moov, $mdatDataStart, $videoSamples, $audioSamples, $audioBase);
+
+        return $ftyp . $moov . $mdat;
+    }
+
+    /**
+     * 回填 stco 绝对偏移：视频样本从 0 起，音频样本从视频样本总大小起。
+     */
+    private static function patchStco(string $moov, int $mdatDataStart, array $videoSamples, array $audioSamples, int $audioBase): string
+    {
+        // 视频 stco
+        $videoOffsets = [];
+        $off = 0;
+        foreach ($videoSamples as $s) {
+            $videoOffsets[] = $off;
+            $off += (int)$s['size'];
+        }
+        $moov = self::replaceStco($moov, $videoOffsets, $mdatDataStart, 0);
+
+        // 音频 stco
+        $audioOffsets = [];
+        $off = $audioBase;
+        foreach ($audioSamples as $s) {
+            $audioOffsets[] = $off;
+            $off += (int)$s['size'];
+        }
+        $moov = self::replaceStco($moov, $audioOffsets, $mdatDataStart, 1);
+        return $moov;
+    }
+
+    /**
+     * 替换 moov 中第 $which 个 stco 的偏移数组（0=视频，1=音频）。
+     */
+    private static function replaceStco(string $moov, array $offsets, int $base, int $which = 0): string
+    {
+        $searchFrom = 0;
+        for ($w = 0; $w <= $which; $w++) {
+            $pos = strpos($moov, 'stco', $searchFrom);
+            if ($pos === false) return $moov;
+            if ($w === $which) {
+                // stco box: size(4)+type(4)+version/flags(4)+entry_count(4)+entries(4*n)
+                // $pos 指向 type 字段，entry_count 在 $pos+8，entries 从 $pos+12 起
+                $count = (int)unpack('N', substr($moov, $pos + 8, 4))[1];
+                $count = min($count, count($offsets));
+                $data = substr($moov, 0, $pos + 12);
+                for ($i = 0; $i < $count; $i++) {
+                    $data .= pack('N', $base + (int)$offsets[$i]);
+                }
+                $data .= substr($moov, $pos + 12 + 4 * $count);
+                return $data;
+            }
+            $searchFrom = $pos + 4;
+        }
+        return $moov;
+    }
+
+    /**
+     * 从源分段文件读取一段样本数据。
+     */
+    private static function readSample(string $file, int $offset, int $size): string
+    {
+        $handle = @fopen($file, 'rb');
+        if ($handle === false) {
+            return str_repeat("\x00", $size);
+        }
+        fseek($handle, $offset);
+        $data = (string)fread($handle, $size);
+        $len = strlen($data);
+        fclose($handle);
+        if ($len < $size) {
+            $data .= str_repeat("\x00", $size - $len);
+        }
+        return $data;
+    }
+
+    /**
+     * 生成标准 MP4 视频 trak。
+     *
+     * @param array{codec?:string,avcC?:string,hvcC?:string,width?:int,height?:int} $video 视频描述
+     * @param array<int, array{dts:int,dur:int,cts:int,size:int,key?:bool,offset:int,file:string}> $samples 视频样本
+     * @return string trak box
+     */
+    private static function standardVideoTrak(array $video, array $samples): string
+    {
+        $duration = 0;
+        foreach ($samples as $s) {
+            $duration = max($duration, (int)$s['dts']);
+        }
+        if ($duration > 0) $duration += 40;
+        $tkhd = self::tkhd(self::VIDEO_TRACK_ID, 0, (int)($video['width'] ?? 0), (int)($video['height'] ?? 0), $duration);
+        $mdhd = self::mdhd(self::VIDEO_TIMESCALE, $duration);
+        $hdlr = self::hdlr('vide', 'VideoHandler');
+        $vmhd = self::vmhd();
+        $dinf = self::dinf();
+
+        $isHEVC = ($video['codec'] ?? 'h264') === 'h265';
+        $sampleEntry = $isHEVC ? self::hvc1($video) : self::avc1($video);
+        $stsd = self::box('stsd', pack('N', 0) . pack('N', 1) . $sampleEntry);
+
+        // stts：每样本一个条目（dts 差即时长）
+        $sttsEntries = '';
+        $prevDts = null;
+        foreach ($samples as $s) {
+            $dts = (int)$s['dts'];
+            $dur = $prevDts === null ? 0 : max(0, $dts - $prevDts);
+            if ($dur <= 0) $dur = 40;
+            $sttsEntries .= pack('NN', 1, $dur);
+            $prevDts = $dts;
+        }
+        if ($sttsEntries === '') $sttsEntries = pack('NN', 1, 40);
+        $stts = self::box('stts', pack('N', 0) . pack('N', count($samples)) . $sttsEntries);
+
+        // stsc：全部样本连续存放，一个 chunk
+        $stsc = self::box('stsc', pack('N', 0) . pack('N', 1) . pack('NNN', 1, 1, 1));
+
+        // stsz：sample_size=0（每样本独立），sample_count=样本数
+        $stsz = self::box('stsz', pack('N', 0) . pack('N', 0) . pack('N', count($samples)) . self::packSizes(array_column($samples, 'size')));
+
+        // stco：mdat 数据区起点为 0（mdat 紧跟 moov），偏移由 patchStco 回填
+        $stco = self::box('stco', pack('N', 0) . pack('N', count($samples)) . str_repeat("\x00\x00\x00\x00", count($samples)));
+
+        $stbl = self::box('stbl', $stsd . $stts . $stsc . $stsz . $stco);
+        $minf = self::box('minf', $vmhd . $dinf . $stbl);
+        $mdia = self::box('mdia', $mdhd . $hdlr . $minf);
+        return self::box('trak', $tkhd . $mdia);
+    }
+
+    /**
+     * 生成标准 MP4 音频 trak。
+     *
+     * @param array{esds?:string,channels?:int,samplerate?:int} $audio 音频描述
+     * @param array<int, array{dts:int,dur:int,size:int,offset:int,file:string}> $samples 音频样本
+     * @return string trak box
+     */
+    private static function standardAudioTrak(array $audio, array $samples): string
+    {
+        $duration = 0;
+        foreach ($samples as $s) {
+            $duration = max($duration, (int)$s['dts']);
+        }
+        if ($duration > 0) $duration += 23;
+        $tkhd = self::tkhd(self::AUDIO_TRACK_ID, 0x0100, 0, 0, $duration);
+        $mdhd = self::mdhd(self::AUDIO_TIMESCALE, $duration);
+        $hdlr = self::hdlr('soun', 'SoundHandler');
+        $smhd = self::smhd();
+        $dinf = self::dinf();
+        $stsd = self::box('stsd', pack('N', 0) . pack('N', 1) . self::mp4a($audio));
+
+        $sttsEntries = '';
+        $prevDts = null;
+        foreach ($samples as $s) {
+            $dts = (int)$s['dts'];
+            $dur = $prevDts === null ? 0 : max(0, $dts - $prevDts);
+            if ($dur <= 0) $dur = 23;
+            $sttsEntries .= pack('NN', 1, $dur);
+            $prevDts = $dts;
+        }
+        if ($sttsEntries === '') $sttsEntries = pack('NN', 1, 23);
+        $stts = self::box('stts', pack('N', 0) . pack('N', count($samples)) . $sttsEntries);
+        $stsc = self::box('stsc', pack('N', 0) . pack('N', 1) . pack('NNN', 1, 1, 1));
+        $stsz = self::box('stsz', pack('N', 0) . pack('N', 0) . pack('N', count($samples)) . self::packSizes(array_column($samples, 'size')));
+        $stco = self::box('stco', pack('N', 0) . pack('N', count($samples)) . str_repeat("\x00\x00\x00\x00", count($samples)));
+
+        $stbl = self::box('stbl', $stsd . $stts . $stsc . $stsz . $stco);
+        $minf = self::box('minf', $smhd . $dinf . $stbl);
+        $mdia = self::box('mdia', $mdhd . $hdlr . $minf);
+        return self::box('trak', $tkhd . $mdia);
+    }
+
+    /**
+     * 打包样本大小数组（每样本 4 字节）。
+     */
+    private static function packSizes(array $sizes): string
+    {
+        $out = '';
+        foreach ($sizes as $size) {
+            $out .= pack('N', (int)$size);
+        }
+        return $out;
+    }
+
+    /**
      * 生成单个轨道的 moof（tfhd + tfdt + trun）。
      *
      * @param array<int, array{dts:int,dur:int,cts:int,size:int,flags:int}> $samples
@@ -158,12 +457,18 @@ class Mp4Muxer
         return self::box('trak', $tkhd . $mdia);
     }
 
-    protected static function mvhd(int $trackCount): string
+    /**
+     * 生成 mvhd box。
+     *
+     * @param int $trackCount 轨道数量
+     * @param int $duration 影片时长，单位为 timescale（1000）；fMP4 头部固定传 0
+     */
+    protected static function mvhd(int $trackCount, int $duration = 0): string
     {
         $p = "\x00\x00\x00\x00"
             . pack('N', 0) . pack('N', 0)          // creation_time, modification_time
             . pack('N', 1000)                       // timescale
-            . pack('N', 0)                          // duration
+            . pack('N', $duration)                  // duration
             . pack('N', 0x00010000)                 // rate 1.0
             . pack('n', 0x0100)                     // volume 1.0
             . "\x00\x00"                            // reserved
@@ -177,13 +482,18 @@ class Mp4Muxer
         return self::box('mvhd', $p);
     }
 
-    protected static function tkhd(int $trackId, int $volume, int $width, int $height): string
+    /**
+     * 生成 tkhd box。
+     *
+     * @param int $duration 轨道时长，单位为轨道 timescale；fMP4 头部固定传 0
+     */
+    protected static function tkhd(int $trackId, int $volume, int $width, int $height, int $duration = 0): string
     {
         $p = "\x00\x00\x00\x03"                     // version 0, flags 3
             . pack('N', 0) . pack('N', 0)           // creation_time, modification_time
             . pack('N', $trackId)
             . pack('N', 0)                          // reserved
-            . pack('N', 0)                          // duration
+            . pack('N', $duration)                  // duration
             . "\x00\x00\x00\x00\x00\x00\x00\x00"    // reserved
             . pack('n', 0) . pack('n', 0)           // layer, alternate_group
             . pack('n', $volume)                    // volume
@@ -195,12 +505,18 @@ class Mp4Muxer
         return self::box('tkhd', $p);
     }
 
-    protected static function mdhd(int $timescale): string
+    /**
+     * 生成 mdhd box。
+     *
+     * @param int $timescale 媒体 timescale
+     * @param int $duration 媒体时长，单位为 $timescale；fMP4 头部固定传 0
+     */
+    protected static function mdhd(int $timescale, int $duration = 0): string
     {
         $p = "\x00\x00\x00\x00"
             . pack('N', 0) . pack('N', 0)
             . pack('N', $timescale)
-            . pack('N', 0)
+            . pack('N', $duration)
             . pack('n', 0x55C4)                     // language 'und'
             . pack('n', 0);
         return self::box('mdhd', $p);

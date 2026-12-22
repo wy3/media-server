@@ -61,12 +61,33 @@ class Mp4Recorder
 
     protected array $index = [];
 
+    /** 当前分段创建时的清理代次；与记录的代次不一致时丢弃该分段 */
+    protected int $segmentGenerationGlobal = 0;
+    protected int $segmentGenerationPath = 0;
+
     public function __construct(protected PublishStreamInterface $publisher)
     {
+        $this->resetGeneration();
+    }
+
+    /**
+     * 记录当前全局与单流清理代次。
+     */
+    protected function resetGeneration(): void
+    {
+        $path = $this->publisher->getPublishPath();
+        $this->segmentGenerationGlobal = RecordGeneration::currentGlobal();
+        $this->segmentGenerationPath = RecordGeneration::currentPath($path);
     }
 
     public function onFrame(MediaFrame $frame): void
     {
+        if (RecordGeneration::stale($this->publisher->getPublishPath(), $this->segmentGenerationGlobal, $this->segmentGenerationPath)) {
+            if ($this->segmentActive()) {
+                $this->discardSegment();
+            }
+            $this->resetGeneration();
+        }
         switch ($frame->FRAME_TYPE) {
             case MediaFrame::VIDEO_FRAME:
                 $this->handleVideoFrame($frame);
@@ -467,9 +488,15 @@ class Mp4Recorder
         if (!$this->segmentActive()) {
             return;
         }
-        fflush($this->fileHandle);
-        fclose($this->fileHandle);
-        $this->fileHandle = null;
+        $this->closeSegmentHandle();
+        if (RecordGeneration::stale(
+            $this->publisher->getPublishPath(),
+            $this->segmentGenerationGlobal,
+            $this->segmentGenerationPath
+        )) {
+            $this->removeSegmentFile();
+            return;
+        }
 
         $this->index['end'] = timestamp();
         $this->index['duration'] = max(0, $this->index['end'] - $this->index['start']);
@@ -485,5 +512,38 @@ class Mp4Recorder
             'recorder segment saved {file} indexed={ok}',
             ['file' => $this->segmentFile, 'ok' => $ok ? 1 : 0]
         );
+    }
+
+    /**
+     * 丢弃当前分段：关闭句柄并删除文件，不写入索引。
+     */
+    protected function discardSegment(): void
+    {
+        $this->closeSegmentHandle();
+        $this->removeSegmentFile();
+        $this->segmentFile = '';
+        $this->index = [];
+    }
+
+    /**
+     * 关闭当前分段文件句柄。
+     */
+    protected function closeSegmentHandle(): void
+    {
+        if (is_resource($this->fileHandle)) {
+            fflush($this->fileHandle);
+            fclose($this->fileHandle);
+        }
+        $this->fileHandle = null;
+    }
+
+    /**
+     * 删除当前分段文件（清理后不让它复活）。
+     */
+    protected function removeSegmentFile(): void
+    {
+        if ($this->segmentFile !== '' && is_file($this->segmentFile)) {
+            @unlink($this->segmentFile);
+        }
     }
 }

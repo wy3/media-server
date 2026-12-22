@@ -17,7 +17,7 @@ const { t } = useI18n()
 function emptySource(): RelaySource {
   return {
     id: '', name: '', type: 'http-flv', url: '', localPath: `/live/relay_${Date.now()}`,
-    autoStart: true, audioPolicy: 'use', useProxy: false, headers: {}, status: 'STOPPED', reason: '',
+    autoStart: true, autoRecord: false, audioPolicy: 'use', useProxy: false, headers: {}, status: 'STOPPED', reason: '',
     retryCount: 0, ownerPid: 0, epoch: 0, lastConnectedAt: 0, lastErrorAt: 0, bytesReadRate: 0,
     videoCodecName: '', audioCodecName: '', videoWidth: 0, videoHeight: 0, videoFps: 0,
   }
@@ -78,6 +78,10 @@ function submit(): void {
         <label class="check">
           <input v-model="form.autoStart" type="checkbox" />
           <span>{{ t('relay.autoStart') }}</span>
+        </label>
+        <label class="check">
+          <input v-model="form.autoRecord" type="checkbox" />
+          <span>{{ t('relay.autoRecord') }}</span>
         </label>
         <label class="check">
           <input v-model="form.useProxy" type="checkbox" />

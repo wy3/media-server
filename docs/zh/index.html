@@ -4,8 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PHP Media Server · 基于 PHP 的流媒体服务器（RTMP / HTTP-FLV / WS-FLV）</title>
-<meta name="description" content="基于 Workerman 的 PHP 流媒体服务器：RTMP / HTTP-FLV / WS-FLV 推流，RTMP / HTTP-FLV / WS-FLV 播放，fMP4 录像与按毫秒指定时间回放，服务端封面截图，中英双语管理后台与原生多 worker 部署。单 worker 可支撑 6000 路拉流 / 6400 路推流。">
-<meta name="keywords" content="PHP 流媒体服务器, RTMP 服务器, HTTP-FLV, WS-FLV, H.265, HEVC, fMP4 录像, 封面截图, 直播服务器, Workerman, PHP live streaming server">
+<meta name="description" content="基于 Workerman 的 PHP 流媒体服务器：RTMP / HTTP-FLV / WS-FLV 推流，RTMP / HTTP-FLV / WS-FLV 播放，RTSP / HTTP-FLV / WS-FLV / HLS 远端拉流，录像与标准 MP4 指定时间回放，服务端封面截图，中英双语管理后台与原生多 worker 部署。单 worker 可支撑 6000 路拉流 / 6400 路推流。">
+<meta name="keywords" content="PHP 流媒体服务器, RTMP 服务器, HTTP-FLV, WS-FLV, RTSP, HLS, H.265, HEVC, MP4 录像, 封面截图, 直播服务器, Workerman, PHP live streaming server">
 <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
 <meta name="author" content="wy3">
 <meta name="google-site-verification" content="uaSvYj9P6n5QPQ8SvAPnR5mbuk4HblZqPVwj1_4MiQE">
@@ -16,7 +16,7 @@
 
 <meta property="og:site_name" content="PHP Media Server">
 <meta property="og:title" content="PHP Media Server · 基于 PHP 的流媒体服务器">
-<meta property="og:description" content="RTMP / HTTP-FLV / WS-FLV 推流接入，RTMP / HTTP-FLV / WS-FLV 播放，fMP4 录像与按时间范围回放，服务端封面截图，内置管理后台。">
+<meta property="og:description" content="RTMP / HTTP-FLV / WS-FLV 推流接入，RTMP / HTTP-FLV / WS-FLV 播放，RTSP / HTTP-FLV / WS-FLV / HLS 远端拉流，录像与标准 MP4 指定时间回放，服务端封面截图，内置管理后台。">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://wy3.github.io/media-server/zh/">
 <meta property="og:image" content="https://wy3.github.io/media-server/screenshots/dashboard.png">
@@ -25,7 +25,7 @@
 <meta property="og:locale:alternate" content="en_US">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="PHP Media Server · 基于 PHP 的流媒体服务器">
-<meta name="twitter:description" content="RTMP / HTTP-FLV / WS-FLV 推流接入，RTMP / HTTP-FLV / WS-FLV 播放，fMP4 录像与按时间范围回放，服务端封面截图，内置管理后台。">
+<meta name="twitter:description" content="RTMP / HTTP-FLV / WS-FLV 推流接入，RTMP / HTTP-FLV / WS-FLV 播放，RTSP / HTTP-FLV / WS-FLV / HLS 远端拉流，录像与标准 MP4 指定时间回放，服务端封面截图，内置管理后台。">
 <meta name="twitter:image" content="https://wy3.github.io/media-server/screenshots/dashboard.png">
 <meta name="theme-color" content="#070b14">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Cpath d='M13 10.5v11l9-5.5z' fill='white'/%3E%3C/svg%3E">
@@ -38,7 +38,7 @@
   "alternateName": "PHP 流媒体服务器",
   "applicationCategory": "MultimediaApplication",
   "operatingSystem": "Linux, WSL",
-  "description": "基于 Workerman 的纯 PHP 流媒体服务器：RTMP / HTTP-FLV / WS-FLV 推流接入，RTMP / HTTP-FLV / WS-FLV 播放，fMP4 录像与按毫秒指定时间回放，服务端封面截图，内置中英双语管理后台。",
+  "description": "基于 Workerman 的纯 PHP 流媒体服务器：RTMP / HTTP-FLV / WS-FLV 推流接入，RTMP / HTTP-FLV / WS-FLV 播放，RTSP / HTTP-FLV / WS-FLV / HLS 远端拉流，录像与标准 MP4 指定时间回放，服务端封面截图，内置中英双语管理后台。",
   "url": "https://wy3.github.io/media-server/zh/",
   "codeRepository": "https://github.com/wy3/media-server",
   "downloadUrl": "https://github.com/wy3/media-server/releases",
@@ -53,8 +53,7 @@
   "featureList": [
     "RTMP / HTTP-FLV / WS-FLV 推流接入",
     "RTMP / HTTP-FLV / WS-FLV 播放",
-    "H.264 / H.265 (HEVC) + AAC",
-    "fMP4 实时录像与分段索引",
+    "实时录像与分段索引",
     "按毫秒指定时间回放",
     "内置中英双语管理后台",
     "Workerman 原生多 worker 部署",
@@ -103,7 +102,7 @@
       <div class="hero-copy">
         <p class="eyebrow"><span class="dot"></span><span>PHP 8.2+ · Workerman · MIT</span></p>
         <h1>基于 PHP 实现的<br><span class="grad">流媒体服务</span></h1>
-        <p class="lead">RTMP / HTTP-FLV / WS-FLV 推流接入，RTMP / HTTP-FLV / WS-FLV 播放，fMP4 录像与按毫秒回放，服务端封面截图，外加一个中英双语管理后台。不依赖 FFmpeg 转码进程或 Node 运行时。</p>
+        <p class="lead">RTMP / HTTP-FLV / WS-FLV 推流接入，RTMP / HTTP-FLV / WS-FLV 播放，RTSP / HTTP-FLV / WS-FLV / HLS 远端拉流，录像与标准 MP4 指定时间回放，服务端封面截图，外加一个中英双语管理后台。不依赖 FFmpeg 转码进程或 Node 运行时。</p>
         <div class="hero-cta">
           <a class="btn btn-primary" href="#start">快速开始</a>
           <a class="btn btn-outline" href="https://github.com/wy3/media-server" target="_blank" rel="noopener">在 GitHub 上查看</a>
@@ -134,8 +133,10 @@
           <span class="badge">RTMP</span>
           <span class="badge">HTTP-FLV</span>
           <span class="badge">WS-FLV</span>
+          <span class="badge">RTSP</span>
+          <span class="badge">HLS</span>
           <span class="badge">H.264 / H.265</span>
-          <span class="badge">fMP4</span>
+          <span class="badge">MP4</span>
           <span class="badge">SQLite</span>
         </div>
       </div>
@@ -185,6 +186,7 @@
           <div class="flow-node">
             <span class="flow-tag">录像</span>
             <code>fMP4 分段</code>
+            <code>标准 MP4 回放</code>
             <code>SQLite 索引</code>
           </div>
         </div>
@@ -197,7 +199,7 @@
       <header class="section-head reveal">
         <p class="kicker">功能范围</p>
         <h2>功能与实现范围</h2>
-        <p class="section-sub">覆盖推流接入、播放分发、fMP4 录像、按时间回放、封面截图、管理后台与自动化测试。</p>
+        <p class="section-sub">覆盖推流接入、播放分发、RTSP / HTTP-FLV / WS-FLV / HLS 远端拉流、fMP4 录像、标准 MP4 按时间回放、封面截图、管理后台与自动化测试。</p>
       </header>
 
       <div class="cards">
@@ -230,15 +232,15 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9h10M7 13h6M7 17h4"/></svg>
           </span>
           <h3>fMP4 实时录像</h3>
-          <p>按关键帧边界切片与分段，每个 .mp4 自带完整 moov，可单独播放、可被 ffprobe 与浏览器直接解析。</p>
+          <p>按关键帧边界切片与分段，每个 .mp4 自带完整 moov，可单独播放、可被 ffprobe 与浏览器直接解析。录像页按流聚合展示，支持按单路或全部清理录像。</p>
         </article>
 
         <article class="card reveal">
           <span class="card-icon">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>
           </span>
-          <h3>按时间范围回放</h3>
-          <p>/playback 接口跨分段切片重封装，从 start 前最近的关键帧起播；mdat 分块流式发送，内存占用与回放时长无关。</p>
+          <h3>标准 MP4 按时间回放</h3>
+          <p>/playback 接口跨分段切片，把所选范围重封装为带完整样本表的标准 MP4。输出时长写入 mvhd、tkhd 和 mdhd，时间轴可拖动；支持 HTTP Range 与原生 &lt;video src&gt; 播放。</p>
         </article>
 
         <article class="card reveal">
@@ -254,7 +256,7 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 7h16M4 12h10M4 17h7"/><circle cx="18" cy="17" r="3"/></svg>
           </span>
           <h3>远端拉流配置</h3>
-          <p>relay worker 将 HTTP-FLV、WS-FLV 或 HLS 地址拉取为本机直播流；后台提供新增、启停与代理设置，状态文案与界面语言同步。</p>
+          <p>relay worker 将 RTSP、HTTP-FLV、WS-FLV 或 HLS 地址拉取为本机直播流；RTSP 支持 Digest 与 Basic 认证。后台提供新增、启停、自动录像与代理设置，状态文案与界面语言同步。</p>
         </article>
 
         <article class="card reveal">
@@ -353,8 +355,8 @@
         <tr><td>control</td><td>18090</td><td>流注册表、事件通知与统计聚合</td></tr>
         <tr><td>ingest</td><td>1935 / 18081</td><td>RTMP / HTTP-FLV / WS-FLV 推流接入</td></tr>
         <tr><td>play</td><td>1936 / 18080</td><td>RTMP / HTTP-FLV / WS-FLV 播放</td></tr>
-        <tr><td>admin</td><td>18099</td><td>管理后台、管理 API 与录像回放</td></tr>
-        <tr><td>relay</td><td>—</td><td>远端源拉流（HTTP-FLV / WS-FLV / HLS）</td></tr>
+        <tr><td>admin</td><td>18099</td><td>管理后台、管理 API</td></tr>
+        <tr><td>relay</td><td>—</td><td>远端源拉流（RTSP / HTTP-FLV / WS-FLV / HLS）</td></tr>
         <tr><td>record</td><td>—</td><td>独立 fMP4 录像</td></tr>
         <tr><td>cover</td><td>—</td><td>服务端封面截图（FFI 解码关键帧）</td></tr>
         <tr><td>playback</td><td>18082</td><td>指定时间回放池</td></tr>
@@ -367,7 +369,7 @@
       <div class="cards reveal" style="margin-top:18px">
         <article class="card"><h3>依赖</h3><p>PHP 8.2+、ext-json、ext-shmop、workerman/workerman ^5.2、evenement/evenement ^3.0、apix/log ^1.2。封面截图另需 ext-ffi 与 vendor/ffmpeg/lib 下的精简 libav（仅 Linux，设 MP_COVER_COUNT=0 可关闭）。推流与 E2E 需要 ffmpeg / ffprobe；后台为原生 JS，无 Node 构建步骤。</p></article>
         <article class="card"><h3>配置</h3><p>在 <code>start.php</code> 中修改 <code>ServerConfig</code>，也可用 MP_INGEST_COUNT、MP_PLAY_COUNT、MP_*_PORT、MP_REGISTRY_*、MP_SHM_* 与 MP_MEMORY_LIMIT 环境变量覆盖。</p></article>
-        <article class="card"><h3>后台增强</h3><p>后台可查看实时码率、流详情与封面缩略图；封面点击可放大并自动更新，拉流配置有独立页面，状态文案与界面语言同步。</p></article>
+        <article class="card"><h3>后台增强</h3><p>后台可查看实时码率、流详情与封面缩略图；录像页按流聚合，支持清理与标准 MP4 回放；拉流配置支持 RTSP、自动录像，状态文案与界面语言同步。</p></article>
         <article class="card"><h3>运行修复</h3><p>getSettings 与 listRecordFiles 改由 admin 本地处理；进程入口补齐 Worker::runAll；admin 只提供静态后台，play 只提供 FLV。</p></article>
       </div>
       <div class="callout reveal"><strong>注意：</strong>后台地址是 <code>http://127.0.0.1:18099/admin/</code>，直播预览来自 <code>http://127.0.0.1:18080</code>。</div>
@@ -513,7 +515,7 @@
         <li>多 worker 部署需要 ext-shmop；共享内存段由多路流共同使用</li>
         <li>封面截图仅 Linux（ext-ffi + vendor/ffmpeg/lib 精简 libav），其它平台设 MP_COVER_COUNT=0</li>
         <li>H.265 推流在 FFmpeg 6.x 下走 legacy FLV codecId=12 即可；Enhanced RTMP hvc1 需要 FFmpeg 7.x</li>
-        <li>远端拉流与按时间回放为实验性功能</li>
+        <li>远端拉流与按时间回放为实验性功能；RTSP 支持 Digest 与 Basic 认证</li>
         <li>仅支持 H.264 / H.265 + AAC 编码流</li>
         <li>浏览器播放 H.265 依赖系统 HEVC 解码能力</li>
         <li>生产环境请修改默认账号密码并置于反向代理访问控制之后</li>

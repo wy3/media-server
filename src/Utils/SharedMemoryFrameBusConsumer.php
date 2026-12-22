@@ -735,11 +735,17 @@ class SharedMemoryFrameBusConsumer
 
     /**
      * 取消订阅。
+     *
+     * 只清理本地缓存，不读取 shm 目录：revoke 时目录条目可能已被 publish.end 删除，
+     * 此时若走 segmentKey()/resolveLayout() 会因找不到条目抛异常，导致 record worker
+     * 崩溃退出并被反复重启。key 在 onFrame() 订阅时已按 path 存入 $paths，这里反查即可。
      */
     public function offFrame(string $path): void
     {
-        $key = $this->segmentKey($path);
-        unset($this->callbacks[$key], $this->segments[$key], $this->paths[$key], $this->lastReadSeq[$key], $this->seqFed[$key]);
+        foreach ($this->paths as $key => $p) {
+            if ($p !== $path) continue;
+            unset($this->callbacks[$key], $this->segments[$key], $this->paths[$key], $this->lastReadSeq[$key], $this->seqFed[$key]);
+        }
     }
 }
 

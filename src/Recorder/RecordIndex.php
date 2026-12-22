@@ -185,6 +185,121 @@ class RecordIndex
     }
 
     /**
+     * 按流聚合录像索引：每个推流路径只返回一条记录。
+     *
+     * 回放仍使用 listSegments() 获取全部分段；本方法只用于管理列表展示。
+     *
+     * @return array<int, array{path:string,start:int,end:int,duration:int,size:int,segments:int}>
+     */
+    public static function listStreams(): array
+    {
+        $pdo = self::pdo();
+        $stmt = $pdo->query(
+            'SELECT stream_path AS path, COUNT(*) AS segments, SUM(size) AS bytes,
+                    MIN(start) AS start, MAX(end) AS end
+             FROM segments GROUP BY stream_path ORDER BY start DESC'
+        );
+        $out = [];
+        foreach ($stmt->fetchAll() as $row) {
+            $out[] = [
+                'path' => (string)$row['path'],
+                'start' => (int)$row['start'],
+                'end' => (int)$row['end'],
+                'duration' => max(0, (int)$row['end'] - (int)$row['start']),
+                'size' => (int)$row['bytes'],
+                'segments' => (int)$row['segments'],
+            ];
+        }
+        return $out;
+    }
+
+    /**
+     * 清理某路流的所有录像分段与索引；未指定 path 时清理全部录像。
+     *
+     * @param string|null $path 推流路径，null/空表示全部
+     * @return array{streams:int, segments:int, files:int} 清理的流数、索引分段数和实际删除文件数
+     */
+    public static function clear(?string $path = null): array
+    {
+        $pdo = self::pdo();
+        $byPath = $path !== null && $path !== '';
+        $normalized = $byPath ? self::normalizePath($path) : '';
+
+        $rows = $byPath
+            ? $pdo->prepare('SELECT stream_path AS path, st.dir AS dir, s.file AS file
+                             FROM segments AS s LEFT JOIN streams AS st ON st.path = s.stream_path
+                             WHERE s.stream_path = :p')
+            : null;
+        if ($rows !== null) {
+            $rows->execute([':p' => $normalized]);
+            $segments = $rows->fetchAll();
+        } else {
+            $segments = $pdo->query('SELECT s.stream_path AS path, st.dir AS dir, s.file AS file
+                                     FROM segments AS s LEFT JOIN streams AS st ON st.path = s.stream_path')->fetchAll();
+        }
+
+        // 先收集需要扫描的目录：索引里的目录 + 按流名推导的目录（覆盖未入索引的旧文件）。
+        $dirs = [];
+        foreach ($segments as $seg) {
+            $dir = (string)($seg['dir'] ?? '');
+            if ($dir === '') {
+                $dir = RecorderManager::sanitizePath((string)($seg['path'] ?? ''));
+            }
+            if ($dir !== '') {
+                $dirs[$dir] = true;
+            }
+        }
+        if ($byPath) {
+            $dirs[RecorderManager::sanitizePath($path)] = true;
+        } else {
+            // 全量清理：扫描录像根目录下所有子目录，覆盖历史上未入索引的旧分段。
+            $base = rtrim(RecorderManager::$recordPath, '/\\');
+            foreach (glob($base . DIRECTORY_SEPARATOR . '*', GLOB_ONLYDIR) ?: [] as $subDir) {
+                $dirs[basename($subDir)] = true;
+            }
+        }
+
+        // 递增代次：让正在写入的录制器丢弃旧分段，避免清理后文件复活。
+        RecordGeneration::bump($byPath ? $normalized : '');
+
+        $files = 0;
+        $prefix = $byPath ? RecorderManager::sanitizePath($path) . '_' : '';
+        $base = rtrim(RecorderManager::$recordPath, '/\\');
+        foreach (array_keys($dirs) as $dir) {
+            $fullDir = $base . DIRECTORY_SEPARATOR . $dir;
+            if (!is_dir($fullDir)) {
+                continue;
+            }
+            foreach (glob($fullDir . DIRECTORY_SEPARATOR . '*.mp4') ?: [] as $full) {
+                $name = basename($full);
+                if ($prefix !== '' && !str_starts_with($name, $prefix)) {
+                    continue;
+                }
+                if (@unlink($full)) {
+                    $files++;
+                }
+            }
+        }
+
+        $pdo->beginTransaction();
+        if ($byPath) {
+            $st = $pdo->prepare('DELETE FROM segments WHERE stream_path = :p');
+            $st->execute([':p' => $normalized]);
+            $st = $pdo->prepare('DELETE FROM streams WHERE path = :p');
+            $st->execute([':p' => $normalized]);
+        } else {
+            $pdo->exec('DELETE FROM segments');
+            $pdo->exec('DELETE FROM streams');
+        }
+        $pdo->commit();
+        return [
+            'streams' => $byPath ? ($segments !== [] ? 1 : 0) : count($dirs),
+            'segments' => count($segments),
+            'files' => $files,
+        ];
+    }
+
+    /**
      * 读取单流的完整索引（含元数据），不存在返回 null。
      *
      * @return array{version:int,path:string,updated_at:int,meta:array,segments:array}|null

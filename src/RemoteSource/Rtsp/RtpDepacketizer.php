@@ -60,8 +60,14 @@ final class RtpDepacketizer
         $this->payloadTypeCodec[$pt] = $codec;
     }
 
-    /** FU-A 重组缓冲上限（单个 NALU 最大字节数），超限视为异常流 */
-    private const MAX_FU_SIZE = 65536;
+    /**
+     * FU-A 重组缓冲上限（单个 NALU 最大字节数）。
+     *
+     * 必须足够容纳高码率 IDR 帧：海康 960x576@25fps 摄像头单个 IDR 经 FU-A
+     * 重组后约 76–106 KB，旧的 64 KB 上限会把所有关键帧丢弃，导致共享内存
+     * 永远没有 lastKeySeq、播放端拿不到完整 GOP。上限对齐默认 GOP 环容量（8 MiB）。
+     */
+    private const MAX_FU_SIZE = 8 * 1024 * 1024;
 
     /** @var array{data:string}|null FU-A 重组缓冲：已收分片（含重建的 NALU 头） */
     private ?array $fu = null;
@@ -830,6 +836,7 @@ final class RtpDepacketizer
             ];
         } elseif ($this->fu !== null) {
             if (strlen($this->fu['data']) + strlen($data) > self::MAX_FU_SIZE) {
+                logger()->warning('[rtsp] H.264 FU-A NALU exceeds {max} bytes, dropped', ['max' => self::MAX_FU_SIZE]);
                 $this->fu = null;
                 return [];
             }
@@ -884,6 +891,7 @@ final class RtpDepacketizer
             ];
         } elseif ($this->fu !== null) {
             if (strlen($this->fu['data']) + strlen($data) > self::MAX_FU_SIZE) {
+                logger()->warning('[rtsp] H.265 FU-A NALU exceeds {max} bytes, dropped', ['max' => self::MAX_FU_SIZE]);
                 $this->fu = null;
                 return [];
             }

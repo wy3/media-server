@@ -265,7 +265,7 @@ class AdminHttpServer extends HttpWMServer
      */
     protected static function isLocalApi(string $name): bool
     {
-        return in_array($name, ['login', 'logout', 'getSettings', 'listRecordFiles'], true);
+        return in_array($name, ['login', 'logout', 'getSettings', 'listRecordFiles', 'listRecordStreams', 'clearRecordings'], true);
     }
 
     /**

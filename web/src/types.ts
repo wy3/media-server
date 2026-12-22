@@ -58,6 +58,15 @@ export interface RecordFile {
   duration: number
   file: string
 }
+
+export interface RecordStream {
+  path: string
+  start: number
+  end: number
+  duration: number
+  size: number
+  segments: number
+}
 export interface Settings {
   server: {
     ingestRtmpPort: number
@@ -80,6 +89,7 @@ export interface RelaySource {
   url: string
   localPath: string
   autoStart: boolean
+  autoRecord: boolean
   audioPolicy: 'use' | 'ignore'
   useProxy: boolean
   headers: Record<string, string>

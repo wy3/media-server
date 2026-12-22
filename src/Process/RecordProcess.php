@@ -155,6 +155,18 @@ final class RecordProcess
             return;
         }
 
+        // 流已不存在（启动恢复的残留任务 / 流先于任务结束）：流目录里没有该 path 的
+        // 共享内存段，无法消费帧。这里显式拒绝，由 control 记录失败原因并收敛；
+        // 不能让 onFrame() 抛异常杀死整个 record worker（会连带中断同进程其它录像任务）。
+        $dir = \MediaServer\Utils\ShmStreamDirectory::open(false);
+        if ($dir?->get($path) === null) {
+            logger()->warning('[record] task rejected, stream segment missing path={path} task={taskId}', [
+                'path' => $path, 'taskId' => $taskId,
+            ]);
+            $client->send('record.assign.ack', ['taskId' => $taskId, 'epoch' => $epoch, 'ok' => false, 'reason' => 'STREAM_NOT_FOUND']);
+            return;
+        }
+
         MediaServer::setStreamShmLayout($path, $shm);
         $stub = new RecordPublisherStub($path);
         $recorder = new Mp4Recorder($stub);

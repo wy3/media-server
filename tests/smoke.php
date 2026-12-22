@@ -939,6 +939,11 @@ check('Session timeout=30', $parseTimeout->invoke(null, 'ABC123;timeout=30') ===
 check('Session 无 timeout 缺省 60', $parseTimeout->invoke(null, 'ABC123') === 60.0);
 check('Session timeout 下限 5', $parseTimeout->invoke(null, 'ABC123;timeout=1') === 5.0);
 
+// 认证质询字段解析：支持算法/域/nonce 任意顺序及引号值。
+$parseChallengeFields = new ReflectionMethod(RtspClient::class, 'parseChallengeFields');
+$fields = $parseChallengeFields->invoke(null, 'Digest nonce="abc", algorithm="MD5", realm="cam", qop="auth"');
+check('认证挑战字段乱序解析', $fields === ['nonce' => 'abc', 'algorithm' => 'MD5', 'realm' => 'cam', 'qop' => 'auth'], json_encode($fields));
+
 /**
  * 用 Annex-B 起始码包裹 NALU 列表。
  *

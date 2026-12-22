@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace MediaServer\Recorder;
 
+use MediaServer\MediaReader\AVCSequenceParameterSet;
 use Throwable;
 use Workerman\Protocols\Http\Request;
 
@@ -29,7 +30,7 @@ class PlaybackServer
     public static function handlePlaybackRequest(Request $request, string $path): void
     {
         if (strpos($path, '..') !== false || strpos($path, "\\") !== false) {
-            $request->connection->send("HTTP/1.1 400 Bad Request\r\nServer: workerman\r\nContent-Type: text/plain\r\nContent-Length: 12\r\nConnection: close\r\n\r\nBad Request.\n", true);
+            $request->connection->send("HTTP/1.1 400 Bad Request\r\nServer: workerman\r\nAccess-Control-Allow-Origin: *\r\nContent-Type: text/plain\r\nContent-Length: 12\r\nConnection: close\r\n\r\nBad Request.\n", true);
             return;
         }
 
@@ -39,7 +40,7 @@ class PlaybackServer
             $end = PHP_INT_MAX;
         }
         if ($end <= $start) {
-            $request->connection->send("HTTP/1.1 400 Bad Request\r\nServer: workerman\r\nContent-Type: text/plain\r\nContent-Length: 18\r\nConnection: close\r\n\r\ninvalid time range\r\n", true);
+            $request->connection->send("HTTP/1.1 400 Bad Request\r\nServer: workerman\r\nAccess-Control-Allow-Origin: *\r\nContent-Type: text/plain\r\nContent-Length: 18\r\nConnection: close\r\n\r\ninvalid time range\r\n", true);
             return;
         }
 
@@ -47,34 +48,120 @@ class PlaybackServer
             $plan = self::buildPlayback($path, $start, $end);
         } catch (Throwable $e) {
             logger()->error('playback error {msg}', ['msg' => $e->getMessage()]);
-            $request->connection->send("HTTP/1.1 500 Internal Server Error\r\nServer: workerman\r\nContent-Type: text/plain\r\nContent-Length: 14\r\nConnection: close\r\n\r\nplayback error\r\n", true);
+            $request->connection->send("HTTP/1.1 500 Internal Server Error\r\nServer: workerman\r\nAccess-Control-Allow-Origin: *\r\nContent-Type: text/plain\r\nContent-Length: 14\r\nConnection: close\r\n\r\nplayback error\r\n", true);
             return;
         }
 
         if ($plan === null) {
-            $request->connection->send("HTTP/1.1 404 Not Found\r\nServer: workerman\r\nContent-Type: text/plain\r\nContent-Length: 9\r\nConnection: close\r\n\r\nno record\r\n", true);
+            $request->connection->send("HTTP/1.1 404 Not Found\r\nServer: workerman\r\nAccess-Control-Allow-Origin: *\r\nContent-Type: text/plain\r\nContent-Length: 9\r\nConnection: close\r\n\r\nno record\r\n", true);
             return;
         }
 
-        $total = $plan['bytes'];
-        foreach ($plan['parts'] as $part) {
-            if (isset($part['bytes'])) {
-                $total += strlen($part['bytes']);
-            }
+        $header = Mp4Muxer::buildMp4Header($plan['video'], $plan['audio'], $plan['videoSamples'], $plan['audioSamples']);
+        $headBytes = $header['header'];
+        $videoSizes = $header['videoSizes'];
+        $audioSizes = $header['audioSizes'];
+        $mdatPayload = array_sum($videoSizes) + array_sum($audioSizes);
+        $total = strlen($headBytes) + $mdatPayload;
+
+        // 回填 mdat 头长度（占位符在 headBytes 末尾 8 字节）
+        $headBytes = substr_replace($headBytes, pack('N', $mdatPayload + 8), strlen($headBytes) - 8, 4);
+
+        $range = (string)$request->get('Range', $request->header('Range', ''));
+        $rangeStart = 0;
+        $rangeEnd = $total - 1;
+        if ($range !== '' && preg_match('/bytes=(\d*)-(\d*)/', $range, $rm)) {
+            if ($rm[1] !== '') $rangeStart = (int)$rm[1];
+            if ($rm[2] !== '') $rangeEnd = min($rangeEnd, (int)$rm[2]);
         }
-        $head = "HTTP/1.1 200 OK\r\nServer: workerman\r\n"
+        $rangeStart = max(0, min($rangeStart, $total - 1));
+        $rangeEnd = max($rangeStart, min($rangeEnd, $total - 1));
+        $contentLength = $rangeEnd - $rangeStart + 1;
+
+        $status = ($rangeStart > 0 || $rangeEnd < $total - 1) ? '206 Partial Content' : '200 OK';
+        $head = "HTTP/1.1 $status\r\nServer: workerman\r\n"
             . "Content-Type: video/mp4\r\n"
-            . "Content-Length: $total\r\n"
+            . "Accept-Ranges: bytes\r\n"
+            . "Access-Control-Allow-Origin: *\r\n"
+            . "Content-Range: bytes $rangeStart-$rangeEnd/$total\r\n"
+            . "Content-Length: $contentLength\r\n"
             . "Connection: keep-alive\r\n\r\n";
         $request->connection->send($head, true);
-        self::sendParts($request->connection, $plan['parts']);
+
+        // 头部通常几百字节，可立即发送，浏览器拿到 moov 就能初始化。
+        $headPart = substr($headBytes, $rangeStart, min($contentLength, strlen($headBytes) - $rangeStart));
+        if ($headPart !== '') {
+            $request->connection->send($headPart, true);
+        }
+        $sent = strlen($headPart);
+
+        // mdat：按连续区间合并读取并发送，用 onBufferDrain 做背压控制。
+        $mdatStart = strlen($headBytes);
+        $allSamples = [];
+        foreach ($plan['videoSamples'] as $s) $allSamples[] = $s;
+        foreach ($plan['audioSamples'] as $s) $allSamples[] = $s;
+
+        // 计算 range 内的连续读取区间
+        $ranges = [];
+        $dataPos = 0;
+        foreach ($allSamples as $s) {
+            $size = (int)$s['size'];
+            $sampleStart = $mdatStart + $dataPos;
+            $dataPos += $size;
+            if ($sampleStart + $size <= $rangeStart || $sampleStart > $rangeEnd) continue;
+            $from = max(0, $rangeStart - $sampleStart);
+            $to = min($size, $rangeEnd - $sampleStart + 1);
+            if ($from >= $to) continue;
+            $ranges[] = ['file' => $s['file'], 'offset' => (int)$s['offset'] + $from, 'size' => $to - $from];
+        }
+
+        $conn = $request->connection;
+        $state = ['i' => 0, 'fh' => null, 'file' => '', 'buf' => '', 'full' => false];
+        $sendChunks = function () use (&$state, $ranges, $conn): void {
+            while (!$state['full'] && $state['i'] < count($ranges)) {
+                if ($state['buf'] === '') {
+                    $r = $ranges[$state['i']];
+                    if ($state['fh'] === null || $state['file'] !== $r['file']) {
+                        if ($state['fh'] !== null) fclose($state['fh']);
+                        $state['fh'] = @fopen($r['file'], 'rb');
+                        $state['file'] = $r['file'];
+                    }
+                    if ($state['fh'] !== false && $state['fh'] !== null) {
+                        fseek($state['fh'], $r['offset']);
+                        $state['buf'] = (string)fread($state['fh'], $r['size']);
+                    }
+                    $state['i']++;
+                }
+                if ($state['buf'] !== '') {
+                    $conn->send($state['buf'], true);
+                    $state['buf'] = '';
+                }
+            }
+        };
+        $conn->onBufferFull = function ($c) use (&$state): void { $state['full'] = true; };
+        $conn->onBufferDrain = function ($c) use (&$state, $sendChunks): void { $state['full'] = false; $sendChunks(); };
+        $sendChunks();
+    }
+
+    /**
+     * 从文件读取指定区间。
+     */
+    protected static function readRange(string $file, int $offset, int $size): string
+    {
+        $handle = @fopen($file, 'rb');
+        if ($handle === false) return str_repeat("\x00", $size);
+        fseek($handle, $offset);
+        $data = (string)fread($handle, $size);
+        fclose($handle);
+        if (strlen($data) < $size) $data .= str_repeat("\x00", $size - strlen($data));
+        return $data;
     }
 
     /**
      * 构建回放计划：按输出顺序排列的 parts（bytes=内存中的 box，samples=待流式发送的样本）。
      * 布局必须与 box 顺序一致：[ftyp+moov][moof_v][mdat_v头][视频数据][moof_a][mdat_a头][音频数据]。
      *
-     * @return array{parts:array,bytes:int}|null
+     * @return array{parts:array,bytes:int,codec:string}|null
      */
     protected static function buildPlayback(string $path, int $start, int $end): ?array
     {
@@ -111,6 +198,19 @@ class PlaybackServer
                     'width' => (int)$parsed['video']['width'],
                     'height' => (int)$parsed['video']['height'],
                 ];
+        // MSE 要求 avc1 样本条目带正确的 coded size；部分旧分段 moov 里为 0，
+        // 从 avcC 的 SPS 中解析补齐，避免浏览器报 Invalid video decoder config。
+        if ($videoCfg !== null && $videoCfg['width'] <= 0 && $videoCfg['avcC'] !== '') {
+            try {
+                $sps = new AVCSequenceParameterSet($videoCfg['avcC']);
+                if ($sps->width > 0 && $sps->height > 0) {
+                    $videoCfg['width'] = $sps->width;
+                    $videoCfg['height'] = $sps->height;
+                }
+            } catch (Throwable $e) {
+                // 解析失败保留原值，由播放器按配置自行处理
+            }
+        }
             }
             if ($parsed['audio'] && $audioCfg === null) {
                 $audioCfg = [
@@ -246,38 +346,13 @@ class PlaybackServer
             $base = min($base, (int)$audioSelected[0]['dts']);
         }
 
-        // 输出布局按 box 顺序交错：moof 头与对应 mdat 数据必须相邻，
-        // mdat 仅写 8 字节头，数据按源文件连续区间流式发送（区间聚合 I/O）
-        $parts = [];
-        $isHEVC = ($videoCfg['codec'] ?? 'h264') === 'h265';
-        $parts[] = ['bytes' => ($isHEVC ? Mp4Muxer::ftypHEVC() : Mp4Muxer::ftyp())
-            . Mp4Muxer::moov($videoCfg ?? [], $audioCfg ?? [])];
-        $seq = 1;
-
-        if ($videoSelected) {
-            $moofSamples = self::toMoofSamples($videoSelected, $base);
-            $parts[] = ['bytes' => Mp4Muxer::buildTrackFragment($seq, Mp4Muxer::VIDEO_TRACK_ID, $moofSamples, Mp4Muxer::VIDEO_TIMESCALE, $moofSamples[0]['dts'])
-                . self::mdatHeader(array_sum(array_column($videoSelected, 'size')))];
-            $parts[] = ['ranges' => self::toRanges($videoSelected)];
-            $seq++;
-        }
-        if ($audioSelected) {
-            $moofSamples = self::toMoofSamples($audioSelected, $base, $audioNominal);
-            $parts[] = ['bytes' => Mp4Muxer::buildTrackFragment($seq, Mp4Muxer::AUDIO_TRACK_ID, $moofSamples, Mp4Muxer::AUDIO_TIMESCALE, $moofSamples[0]['dts'])
-                . self::mdatHeader(array_sum(array_column($audioSelected, 'size')))];
-            $parts[] = ['ranges' => self::toRanges($audioSelected)];
-        }
-
-        $bytes = 0;
-        foreach ($parts as $part) {
-            if (isset($part['ranges'])) {
-                foreach ($part['ranges'] as $r) {
-                    $bytes += (int)$r['size'];
-                }
-            }
-        }
-
-        return ['parts' => $parts, 'bytes' => $bytes];
+        // 返回选中的样本与编码配置，由调用方流式生成 ftyp+moov+mdat。
+        return [
+            'video' => $videoCfg ?? [],
+            'audio' => $audioCfg ?? [],
+            'videoSamples' => $videoSelected,
+            'audioSamples' => $audioSelected,
+        ];
     }
 
     /**
