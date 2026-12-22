@@ -48,5 +48,6 @@
 - 做了什么：
   - 通过反射调用认证质询解析路径，验证 `qop=auth` + `opaque` + `algorithm="MD5"` 的海康式挑战能正确解析，生成的 Authorization 包含 `qop=auth`、`nc=00000001`、`cnonce`、`opaque` 与裸 token `algorithm=MD5`
   - 执行 `git diff --check`，无空白错误
-- 结论：整体修复完成；未执行生产构建，真实设备拉流由用户确认。
-- 下一步：用户可用仅启用 Digest 的海康源验证拉流状态恢复正常。
+  - 用户确认实际拉流正常，修复已提交 `487d3fc`
+- 结论：仅 Digest 认证场景修复闭环；未执行生产构建。
+- 下一步：无。

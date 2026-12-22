@@ -266,6 +266,37 @@ check('下一个 I 帧清除 broken 状态', $bus->seqState()['gopBroken'] === 0
 check('恢复后可写普通帧', $bus->write(str_repeat('S', 128)) > $recoverySeq);
 $bus->destroy();
 
+echo "== 共享内存布局默认值 ==\n";
+// 模拟段头尚未写完的消费者：构造参数提供权威布局，read() 不应因 frameSlots=0 除零。
+$layoutArena = random_int(100001, 200000);
+$layoutSlotSize = 4096 + 4 * 65536 + 24 * 40 + 1 * 4096;
+$layoutPath = '/live/smoke-layout-' . bin2hex(random_bytes(4));
+$layoutKey = SharedMemoryFrameBus::keyForArena($layoutArena);
+$layoutShm = @shmop_open($layoutKey, 'n', 0644, $layoutSlotSize * 4);
+if ($layoutShm !== false) {
+    shmop_write($layoutShm, str_repeat("\0", $layoutSlotSize), $layoutSlotSize);
+    $layoutBus = new SharedMemoryFrameBus(
+        $layoutPath,
+        false,
+        $layoutArena,
+        1,
+        4,
+        $layoutSlotSize,
+        24,
+        1
+    );
+    check('消费者构造参数保留 frameSlots', $layoutBus->frameSlots() === 24);
+    check('消费者构造参数保留 gopBlocks', $layoutBus->gopBlocks() === 1);
+    check('段头未就绪时 read 不除零', $layoutBus->read(1) === null);
+    $layoutBus->close();
+    shmop_delete($layoutShm);
+    shmop_close($layoutShm);
+} else {
+    check('消费者构造参数保留 frameSlots', false, 'failed to create layout shm');
+    check('消费者构造参数保留 gopBlocks', false, 'failed to create layout shm');
+    check('段头未就绪时 read 不除零', false, 'failed to create layout shm');
+}
+
 echo "== mp4 hvc1 box ==\n";
 $hvcMoov = Mp4Muxer::moov(['codec' => 'h265', 'hvcC' => str_repeat("\x01", 64), 'width' => 1920, 'height' => 1080]);
 check('HEVC moov 含 hvc1 样本条目', str_contains($hvcMoov, 'hvc1'));
