@@ -1,13 +1,13 @@
 # 会话剩余问题交接
 
-本文记录 2026-12-21 会话处理 RTSP 稳定性、解码质量、内存泄漏、Workerman status busy、Docker 部署后仍未闭环的事项。已解决的问题见对应提交，不在本文重复。
+本文记录 2026-12-21 会话处理 RTSP 稳定性、解码质量、内存泄漏、Workerman status busy、Docker 部署后仍未闭环的事项，以及 2026-12-22 完成的录像页面、自动录像开关与回放边下边播改造。已解决的问题见对应提交。
 
 ## 当前状态
 
 | 项 | 状态 |
 |---|---|
-| 工作分支 | `develop`（RTSP 认证、关键帧重组、record 稳定性修复已完成，待用户确认是否提交） |
-| 分支同步 | `develop` 领先 `master` 4 个提交（`f751847`、`631c6c3`、`0e82ff1`、`4b538da`） |
+| 工作分支 | `develop`（本轮全部修复已提交：`8897d56`、`375b853`） |
+| 分支同步 | `develop` 领先 `master` 6 个提交（`8897d56`、`375b853` 及原有 4 个） |
 | 运行时 | WorkerMan 全部 8 个 worker 稳定运行（record exit_count=0） |
 | 演示 relay | 6 路 STOPPED；测试源 `test_hik_rtsp` RUNNING，可正常播放 |
 | Docker 构建 | 已通过 FFmpeg 编译；FFI 扩展缺 libffi-dev 已修复；后续阶段待验证 |
@@ -46,7 +46,16 @@ control 启动时恢复了一条指向 `/live/test_hik_rtsp` 的残留录像任�
 - `StreamRegistryControl::handleAssignAck()` 收到 `STREAM_NOT_FOUND` 直接标记任务 FAILED，不再每 2 秒无限重派
 - 验证：重启后全部 8 个 worker `exit_count=0`，record 稳定运行，`test_hik_rtsp` 录像任务正常执行并持续生成分段
 
-用户要求改动先不提交。
+### 录像页面与回放改造（已提交 `8897d56`）
+
+- 录像页面：按推流路径聚合为一条记录（显示分段数/总大小）；修复弹窗关闭按钮换行；新增单流清理与全部清理按钮。
+- 清理录像：`RecordIndex::clear()` 按流名前缀删除目录下所有 `.mp4`（含未入索引的旧文件）；新增 `RecordGeneration` 共享内存代次，避免正在写入的分段在清理后“复活”。
+- 自动录像开关：拉流配置新增 `autoRecord`，**默认关闭**；开启后拉流发布本地流时自动创建录像任务，关闭则只转播；直播列表手动开关仍可覆盖。
+- 回放：改为输出**标准 MP4**（ftyp + moov 完整样本表 + mdat），支持 HTTP Range（206 + Accept-Ranges），先发 ftyp+moov 让播放器初始化，再按样本区间流式发送 mdat；前端回归原生 `<video src>`，任何播放器通用、边下边播。
+- 时间轴可拖动（已提交 `375b853`）：标准 MP4 的 mvhd/stts 时长正确但 mdhd/tkhd duration 为 0，导致浏览器 `seekable` 为空；回填这两个字段后实测 `duration=11.081`、`seekableEnd=11.081`，跳到 5 秒正常。
+- 验证：`ffmpeg -v error` 解码无错误；curl 完整/Range 请求均正确；浏览器 UI 点击播放约 1 秒出画面；`tests/smoke.php` 222 项通过；`vue-tsc` 与 `vite build` 通过；8 个 worker 稳定。
+
+以上改动均已提交，工作区干净。
 
 ## 待处理事项
 
@@ -66,7 +75,12 @@ control 启动时恢复了一条指向 `/live/test_hik_rtsp` 的残留录像任�
 
 ### 2. 分支同步
 
-`develop` 领先 `master` 4 个提交（`f751847` Docker configure、`631c6c3` 交接文档、`0e82ff1` libffi-dev、`4b538da` record 崩溃修复）。需要发布时，将 develop 合并回 master（`git checkout master && git merge --ff-only develop` 或按团队流程发 PR）。
+本轮修复已提交到 `develop`：
+
+- `8897d56`：RTSP 认证/关键帧、录像自动开关、标准 MP4 回放与清理
+- `375b853`：回填 mdhd/tkhd duration 使回放时间轴可拖动
+
+`develop` 领先 `master` 6 个提交。需要发布时，将 develop 合并回 master（`git checkout master && git merge --ff-only develop` 或按团队流程发 PR）。
 
 ### 3. 演示环境 relay 状态
 
@@ -107,17 +121,9 @@ bash tests/restart_relay.sh \
 | `61b821f` / `26ddf33` / `0c3bc49` / `f751847` / `0e82ff1` | Docker 部署配置及构建问题修复（最后一个是 libffi-dev） |
 | `631c6c3` | 本交接文档初版 |
 | `4b538da` | record worker revoke 崩溃修复（shm 目录缺失 + shmop_close 弃用） |
+| `8897d56` | RTSP 认证/关键帧、自动录像开关、标准 MP4 回放与清理、录像页面修复 |
+| `375b853` | 回填 mdhd/tkhd duration 使回放时间轴可拖动 |
 
-## 未提交的工作区改动
+## 工作区改动
 
-```
-docs/session-remaining-issues-handoff.md
-src/Process/RecordProcess.php
-src/RemoteSource/Rtsp/RtpDepacketizer.php
-src/RemoteSource/Rtsp/RtspClient.php
-src/Utils/SharedMemoryFrameBusConsumer.php
-src/Utils/StreamRegistryControl.php
-tests/smoke.php
-```
-
-用户明确要求：后续改动先不提交。
+无。本轮全部改动已提交到 `develop`。

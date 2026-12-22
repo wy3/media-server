@@ -1,7 +1,7 @@
 # 录像页面修复方案
 
 - 日期：2026-12-21
-- 状态：已完成（2026-12-21）
+- 状态：已完成并提交（`8897d56`、`375b853`）
 
 ## 目标
 
@@ -40,8 +40,14 @@
 
 1. 页面点击“清理”并确认后调用 `clearRecordings`（按流时带 `path`）。
 2. admin 本地 API → `MediaServer::callApi()` → `RecorderManager::clearRecordings()` → `RecordIndex::clear()`。
-3. `clear()` 从 `segments` 表找到分段文件，删除磁盘文件；再删除 `segments` / `streams` 中对应记录。全部清理时删除所有。
+3. `clear()` 从 `segments` 表找到分段文件，删除磁盘文件；再删除 `segments` / `streams` 中对应记录。全部清理时删除所有。同时递增 `RecordGeneration` 代次，让正在写入的录制器丢弃旧分段，避免清理后文件“复活”。
 4. 页面重新加载聚合列表；若当前弹窗对应的流被清理则关闭弹窗。
+
+### 回放边下边播与时间轴
+
+1. 回放服务先生成标准 MP4 的 ftyp+moov（完整样本表），浏览器拿到即可初始化播放器；再按样本区间流式发送 mdat，支持 HTTP Range（206）。
+2. 播放器使用原生 `<video src>`，不依赖 MSE，任意播放器通用。
+3. moov 中 mvhd、每个 trak 的 mdhd/tkhd 都写入正确 duration，浏览器据此计算 `seekable` 范围，时间轴可拖动。
 
 ## 验证方式
 
