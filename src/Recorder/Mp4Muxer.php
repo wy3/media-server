@@ -87,13 +87,6 @@ class Mp4Muxer
         $audioTrackId = isset($audio['esds']) ? self::AUDIO_TRACK_ID : 0;
         $trackCount = ($videoTrackId ? 1 : 0) + ($audioTrackId ? 1 : 0);
 
-        $moov = self::mvhd($trackCount);
-        if ($videoTrackId) {
-            $moov .= self::standardVideoTrak($video, $videoSamples, true);
-        }
-        if ($audioTrackId) {
-            $moov .= self::standardAudioTrak($audio, $audioSamples, true);
-        }
         $totalDuration = 0;
         foreach ($videoSamples as $s) {
             $totalDuration = max($totalDuration, (int)$s['dts']);
@@ -102,7 +95,14 @@ class Mp4Muxer
         foreach ($audioSamples as $s) {
             $totalDuration = max($totalDuration, (int)$s['dts']);
         }
-        $moov = substr_replace($moov, pack('N', $totalDuration), 24, 4);
+
+        $moov = self::mvhd($trackCount, $totalDuration);
+        if ($videoTrackId) {
+            $moov .= self::standardVideoTrak($video, $videoSamples);
+        }
+        if ($audioTrackId) {
+            $moov .= self::standardAudioTrak($audio, $audioSamples);
+        }
 
         $videoSizes = array_map(fn($s) => (int)$s['size'], $videoSamples);
         $audioSizes = array_map(fn($s) => (int)$s['size'], $audioSamples);
@@ -147,14 +147,6 @@ class Mp4Muxer
 
         // 先构建 moov（不含 stco 偏移），再构建 mdat，最后回填 stco 绝对偏移。
         // stco 偏移 = ftyp + moov + mdat 头 + 样本在 mdat 内的累计偏移。
-        $moov = self::mvhd($trackCount);
-        if ($videoTrackId) {
-            $moov .= self::standardVideoTrak($video, $videoSamples, true);
-        }
-        if ($audioTrackId) {
-            $moov .= self::standardAudioTrak($audio, $audioSamples, true);
-        }
-        // 回填 mvhd duration：视频样本最大 dts + 末帧时长
         $totalDuration = 0;
         foreach ($videoSamples as $s) {
             $totalDuration = max($totalDuration, (int)$s['dts']);
@@ -163,9 +155,15 @@ class Mp4Muxer
         foreach ($audioSamples as $s) {
             $totalDuration = max($totalDuration, (int)$s['dts']);
         }
-        // mvhd payload 偏移：version/flags(4)+creation(4)+modification(4)+timescale(4)+duration(4) = 16
-        // moov 变量内（未包 box 头）：mvhd box 头(8) + mvhd payload 偏移 16 = 24
-        $moov = substr_replace($moov, pack('N', $totalDuration), 24, 4);
+
+        $moov = self::mvhd($trackCount, $totalDuration);
+        if ($videoTrackId) {
+            $moov .= self::standardVideoTrak($video, $videoSamples);
+        }
+        if ($audioTrackId) {
+            $moov .= self::standardAudioTrak($audio, $audioSamples);
+        }
+
         $moov = self::box('moov', $moov);
 
         // mdat：视频样本全部写入，音频样本全部写入
@@ -263,7 +261,11 @@ class Mp4Muxer
     }
 
     /**
-     * 标准 MP4 视频 trak：stbl 携带完整样本表（stts/stsc/stsz/stco）。
+     * 生成标准 MP4 视频 trak。
+     *
+     * @param array{codec?:string,avcC?:string,hvcC?:string,width?:int,height?:int} $video 视频描述
+     * @param array<int, array{dts:int,dur:int,cts:int,size:int,key?:bool,offset:int,file:string}> $samples 视频样本
+     * @return string trak box
      */
     private static function standardVideoTrak(array $video, array $samples): string
     {
@@ -272,10 +274,8 @@ class Mp4Muxer
             $duration = max($duration, (int)$s['dts']);
         }
         if ($duration > 0) $duration += 40;
-        $tkhd = self::tkhd(self::VIDEO_TRACK_ID, 0, (int)($video['width'] ?? 0), (int)($video['height'] ?? 0));
-        $tkhd = substr_replace($tkhd, pack('N', $duration), 28, 4);
-        $mdhd = self::mdhd(self::VIDEO_TIMESCALE);
-        $mdhd = substr_replace($mdhd, pack('N', $duration), 24, 4);
+        $tkhd = self::tkhd(self::VIDEO_TRACK_ID, 0, (int)($video['width'] ?? 0), (int)($video['height'] ?? 0), $duration);
+        $mdhd = self::mdhd(self::VIDEO_TIMESCALE, $duration);
         $hdlr = self::hdlr('vide', 'VideoHandler');
         $vmhd = self::vmhd();
         $dinf = self::dinf();
@@ -313,7 +313,11 @@ class Mp4Muxer
     }
 
     /**
-     * 标准 MP4 音频 trak。
+     * 生成标准 MP4 音频 trak。
+     *
+     * @param array{esds?:string,channels?:int,samplerate?:int} $audio 音频描述
+     * @param array<int, array{dts:int,dur:int,size:int,offset:int,file:string}> $samples 音频样本
+     * @return string trak box
      */
     private static function standardAudioTrak(array $audio, array $samples): string
     {
@@ -322,10 +326,8 @@ class Mp4Muxer
             $duration = max($duration, (int)$s['dts']);
         }
         if ($duration > 0) $duration += 23;
-        $tkhd = self::tkhd(self::AUDIO_TRACK_ID, 0x0100, 0, 0);
-        $tkhd = substr_replace($tkhd, pack('N', $duration), 28, 4);
-        $mdhd = self::mdhd(self::AUDIO_TIMESCALE);
-        $mdhd = substr_replace($mdhd, pack('N', $duration), 24, 4);
+        $tkhd = self::tkhd(self::AUDIO_TRACK_ID, 0x0100, 0, 0, $duration);
+        $mdhd = self::mdhd(self::AUDIO_TIMESCALE, $duration);
         $hdlr = self::hdlr('soun', 'SoundHandler');
         $smhd = self::smhd();
         $dinf = self::dinf();
@@ -455,12 +457,18 @@ class Mp4Muxer
         return self::box('trak', $tkhd . $mdia);
     }
 
-    protected static function mvhd(int $trackCount): string
+    /**
+     * 生成 mvhd box。
+     *
+     * @param int $trackCount 轨道数量
+     * @param int $duration 影片时长，单位为 timescale（1000）；fMP4 头部固定传 0
+     */
+    protected static function mvhd(int $trackCount, int $duration = 0): string
     {
         $p = "\x00\x00\x00\x00"
             . pack('N', 0) . pack('N', 0)          // creation_time, modification_time
             . pack('N', 1000)                       // timescale
-            . pack('N', 0)                          // duration（标准 MP4 由调用方回填）
+            . pack('N', $duration)                  // duration
             . pack('N', 0x00010000)                 // rate 1.0
             . pack('n', 0x0100)                     // volume 1.0
             . "\x00\x00"                            // reserved
@@ -474,13 +482,18 @@ class Mp4Muxer
         return self::box('mvhd', $p);
     }
 
-    protected static function tkhd(int $trackId, int $volume, int $width, int $height): string
+    /**
+     * 生成 tkhd box。
+     *
+     * @param int $duration 轨道时长，单位为轨道 timescale；fMP4 头部固定传 0
+     */
+    protected static function tkhd(int $trackId, int $volume, int $width, int $height, int $duration = 0): string
     {
         $p = "\x00\x00\x00\x03"                     // version 0, flags 3
             . pack('N', 0) . pack('N', 0)           // creation_time, modification_time
             . pack('N', $trackId)
             . pack('N', 0)                          // reserved
-            . pack('N', 0)                          // duration
+            . pack('N', $duration)                  // duration
             . "\x00\x00\x00\x00\x00\x00\x00\x00"    // reserved
             . pack('n', 0) . pack('n', 0)           // layer, alternate_group
             . pack('n', $volume)                    // volume
@@ -492,12 +505,18 @@ class Mp4Muxer
         return self::box('tkhd', $p);
     }
 
-    protected static function mdhd(int $timescale): string
+    /**
+     * 生成 mdhd box。
+     *
+     * @param int $timescale 媒体 timescale
+     * @param int $duration 媒体时长，单位为 $timescale；fMP4 头部固定传 0
+     */
+    protected static function mdhd(int $timescale, int $duration = 0): string
     {
         $p = "\x00\x00\x00\x00"
             . pack('N', 0) . pack('N', 0)
             . pack('N', $timescale)
-            . pack('N', 0)
+            . pack('N', $duration)
             . pack('n', 0x55C4)                     // language 'und'
             . pack('n', 0);
         return self::box('mdhd', $p);

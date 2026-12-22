@@ -91,3 +91,16 @@
   - 全部 8 个 worker 稳定运行，`exit_count=0`。
 - 结论：后端接口、聚合逻辑、清理逻辑、前端构建均验证通过。用户尚未在页面确认视觉效果。
 - 下一步：用户检查页面；确认后再决定是否提交。
+
+## 2026-12-22 duration 参数重构（未提交）
+
+- 阶段：实现中
+- 做了什么：
+  - 按用户要求，把标准 MP4 的 `tkhd` / `mdhd` duration 回填从外部 `substr_replace` 改为构造 box 时直接传入 `$duration`：
+    - `tkhd(..., int $duration = 0)` / `mdhd(int $timescale, int $duration = 0)` 内部写 `duration` 字段。
+    - `standardVideoTrak()` / `standardAudioTrak()` 直接传轨道 duration，不再在外部按固定偏移改写二进制。
+    - fMP4 头部轨道仍使用默认 0，行为不变。
+  - 清理 `buildMp4Header()` / `buildStandardMp4()` 中调用 `standardVideoTrak()` / `standardAudioTrak()` 时多余的第三个参数。
+- 结论：`php -l src/Recorder/Mp4Muxer.php` 通过；`php tests/smoke.php` 222 项通过；回放接口仍返回 HTTP 200。
+- 追加：`mvhd` 也同步参数化：标准 MP4 的影片总时长在构造 `mvhd` 时直接传入，不再对组装后的 `moov` 做固定偏移回填；fMP4 头部仍传 0。
+- 下一步：用户确认；**暂不提交**。

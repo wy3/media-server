@@ -8,7 +8,7 @@
 [![Latest Release](https://img.shields.io/github/v/release/wy3/media-server?color=green)](https://github.com/wy3/media-server/releases)
 [![Website](https://img.shields.io/badge/website-wy3.github.io%2Fmedia--server-2563eb)](https://wy3.github.io/media-server/)
 
-> A media server built on [Workerman](https://www.workerman.net), implemented in PHP: RTMP / HTTP-FLV / WS-FLV ingest, RTMP / HTTP-FLV / WS-FLV playback, fMP4 recording and time-range playback, server-side cover snapshots, plus a built-in admin console.
+> A media server built on [Workerman](https://www.workerman.net), implemented in PHP: RTMP / HTTP-FLV / WS-FLV ingest, RTMP / HTTP-FLV / WS-FLV playback, RTSP / HTTP-FLV / WS-FLV / HLS remote source pull, recording and time-range playback, server-side cover snapshots, plus a built-in admin console.
 
 📺 Project site (screenshots and benchmark data): https://wy3.github.io/media-server/ · [简体中文](https://wy3.github.io/media-server/zh/)
 
@@ -60,11 +60,13 @@ Server-side cover snapshots for live streams, decoded without a browser:
 
 ### Remote source pull (experimental)
 
-The `relay` workers pull remote HTTP-FLV, WS-FLV or HLS addresses into local live streams:
+The `relay` workers pull remote RTSP, HTTP-FLV, WS-FLV or HLS addresses into local live streams:
 
-- Add, edit, start, stop and remove configs in the Pull configs panel, including protocol, local path, audio policy and global proxy settings
+- Add, edit, start, stop and remove configs in the Pull configs panel, including protocol, local path, automatic recording and global proxy settings
+- RTSP sources support Basic and Digest authentication; Basic is used when the source accepts it
 - Local streams reuse playback, recording and cover snapshots; configs and runtime state are stored in SQLite
 - Configs can start automatically with the server; status, last error and last connection time are shown in the table
+- Automatic recording is disabled by default for pulled streams and can be enabled per config; manual recording switches in the live table still take effect
 - Set the worker count with `MP_RELAY_COUNT`
 ### Recording (experimental)
 
@@ -74,6 +76,7 @@ The `relay` workers pull remote HTTP-FLV, WS-FLV or HLS addresses into local liv
 - Video-only, audio-only and audio+video streams are all supported
 - Each segment carries a complete `moov`, so it plays standalone and is readable by `ffprobe` / browsers
 - Segment index stored in SQLite (`recordings.db`, WAL mode), queryable per publish path
+- The recording page groups segments by publish path and provides per-stream or full cleanup
 
 ### Time-range playback (experimental)
 
@@ -81,16 +84,19 @@ Playback runs in a dedicated worker pool on port 18082 by default, separated fro
 
 - `GET /playback/{publishPath}?start={ms}&end={ms}`
 - `start` / `end` are wall-clock timestamps in milliseconds; omitting `end` plays through to the end
-- The server slices across segments, re-muxes into a new fMP4 and streams it back as `video/mp4`
+- The server slices across segments, re-muxes the selected range into a standard MP4 (`ftyp + moov[complete sample table] + mdat`) and returns `video/mp4`
+- `mvhd`, `tkhd` and `mdhd` carry the output duration, so standard players expose a seekable timeline
+- The response supports HTTP Range requests with `Accept-Ranges: bytes` and `206 Partial Content`
 - Video starts at the nearest keyframe at or before `start`; audio start follows the video keyframe so both tracks stay aligned in duration
 - Segment boundaries are stitched on a continuous decode timeline
 - `mdat` payloads are streamed in chunks from the source files, so memory usage is independent of playback length
+- The admin player uses a native `<video src>` element; no Media Source Extensions setup is required
 
 ### Admin console
 
 - Served at `http://<host>:18099/admin/`
 - Token-based login (in-process token, default TTL 24 hours, invalidated on restart)
-- Panels: dashboard, live streams (bitrate, stream details, cover zoom and automatic updates), recordings (with time-range playback), pull configs, settings
+- Panels: dashboard, live streams (bitrate, stream details, cover zoom and automatic updates), recordings (per-stream list, cleanup and time-range playback), pull configs (including RTSP and automatic recording), settings
 - All fixed labels come from i18n resources, including pull task statuses, so language switching updates the interface immediately
 - Chinese / English UI, switchable from the top-right selector and remembered in browser localStorage
 
@@ -232,7 +238,7 @@ record/
 GET http://127.0.0.1:18082/playback/live/stream?start=1788165249473&end=1788165554005
 ```
 
-The response is `video/mp4` with a `Content-Length` header, so it can be assigned directly to a `<video src>`.
+The response is a standard MP4 file with `Content-Type: video/mp4`, `Accept-Ranges: bytes` and `Content-Length`. It supports HTTP Range requests and can be assigned directly to a `<video src>` element. The `mvhd`, `tkhd` and `mdhd` duration fields are set to the output duration, so the browser exposes a seekable timeline.
 
 ## Admin API
 
@@ -255,19 +261,21 @@ Every call except `login` requires a valid token, supplied via `X-Auth-Token`, `
 | `getServerStats` | Uptime, publish/play counts, memory usage | `[]` |
 | `listPushStream` | Live stream list, optionally filtered by path | `[path?]` |
 | `listRecordFiles` | Recording segment list, optionally filtered by path | `[path?]` |
+| `listRecordStreams` | Recording list grouped by publish path | `[]` |
+| `clearRecordings` | Delete segment files and index entries for one path or all paths | `[path?]` |
 | `getPlayStreamCount` | Playback connection count per path | `[path?]` |
 | `getSettings` | Current configuration (no secrets) | `[]` |
 | `adminRecordSet` | Set the recording switch for a stream | `[{path, enabled}]` |
 | `adminRecordList` | List all explicit recording switches | `[]` |
 | `listRelaySources` | List remote pull configs and runtime state | `[]` |
-| `saveRelaySource` | Add or update a pull config | `[{source}]` |
+| `saveRelaySource` | Add or update a pull config, including `autoRecord` | `[{source}]` |
 | `removeRelaySource` | Remove a pull config | `[{id}]` |
 | `startRelaySource` / `stopRelaySource` | Start or stop a pull task | `[{id}]` |
 | `getProxyUrl` / `setProxyUrl` | Read or set the global HTTP proxy | `[]` / `[{proxyUrl}]` |
 | `listCovers` | Cover index (`path` → `{file, generatedAt, source}`) | `[]` |
 | `refreshCover` | Ask a cover worker to snapshot a stream immediately | `[{path}]` |
 
-Recording tasks are assigned centrally by control; each path has a single recorder at a time. Tasks carry a session id and epoch, and are reassigned if the owner process fails. Per-stream recording switches are persisted in SQLite and survive restarts.
+Recording tasks are assigned centrally by control; each path has a single recorder at a time. Tasks carry a session id and epoch, and are reassigned if the owner process fails. Per-stream recording switches are persisted in SQLite and survive restarts. Pull configs have an `autoRecord` option: when enabled, the pulled local stream starts with recording enabled; when disabled, recording stays off unless a manual switch is set.
 
 Cover images are served as static files at `/covers/<name>.jpg`. The filename is derived from the publish path by the same whitelist rule as recording directories, and the route only accepts names matching `^[A-Za-z0-9_\-\.]+$` to prevent path traversal.
 
@@ -377,7 +385,7 @@ php tests/e2e/run.php push pull    # run selected groups
 | `admin` | Admin console: login (401/200/token), stream list, stats, kick |
 | `record` | Recording: per-stream switches, single owner across workers, epoch reassignment, playback |
 | `cover` | Cover snapshots: H.264/H.265 auto capture, manual refresh, cover index |
-| `relay` | Remote pull: HTTP-FLV / WS-FLV / HLS config, start/stop, local stream output |
+| `relay` | Remote pull: RTSP / HTTP-FLV / WS-FLV / HLS config, start/stop, local stream output |
 
 **Playback E2E tests** — requires a running server plus `ffmpeg` / `ffprobe`:
 
@@ -415,8 +423,8 @@ src/
 ├── MediaReader/  FLV tag parsing (AVC/AAC/HEVC packets)
 ├── Process/      Per-role worker entry points (control/ingest/play/record/cover/relay/admin/playback)
 ├── PushServer/   Publish/play stream interfaces
-├── Recorder/     fMP4 muxer/recorder, playback slicer, MP4 parser, SQLite index
-├── RemoteSource/ Remote pull ingest (HTTP-FLV / WS-FLV / HLS) and config store
+├── Recorder/     fMP4 recorder, standard MP4 muxer, playback slicer, MP4 parser, SQLite index
+├── RemoteSource/ Remote pull ingest (RTSP / HTTP-FLV / WS-FLV / HLS) and config store
 ├── Rtmp/         RTMP protocol handling
 └── Utils/        Binary/HTTP/WS helpers, shared-memory frame bus and stream directory
 public/admin/     Admin console SPA (Vue 3 build output, static files)
@@ -436,12 +444,13 @@ record/           Recording output (git-ignored)
 - H.265 push works with FFmpeg 6.x via legacy FLV codecId=12; FFmpeg 7.x is only needed for the Enhanced RTMP hvc1 variant
 - Multi-process deployment: control / ingest / play / record / cover / relay / admin / playback run as separate single-purpose workers; add play workers to scale playback and ingest workers to scale publishing
 - Remote source pull and time-range playback are experimental; HLS pull depends on the stability of remote segments
+- RTSP authentication support covers Digest and Basic; sources that require other schemes are not supported
 - Recording and time-range playback are experimental (task scheduling, per-stream switches, dedicated playback pool); they are not covered by the capacity benchmarks above, which run with recording disabled
 - Cover snapshots are Linux-only (FFI + libav); on other platforms set `MP_COVER_COUNT=0`. H.265 covers need several consecutive frames per capture because the decoder buffers reordered frames
 - The latency measurement method is only accurate to ±30 ms — it can detect order-of-magnitude degradation but not fine differences
 - Streams that add or drop a track mid-flight are not handled (a mid-stream track switch can corrupt the active segment)
 - The sample table for a playback request is built in memory, so very long ranges are best avoided; always bound `end` for long recordings
-- Fast start / slow loading may be noticeable for some players
+- Playback output is a standard MP4 that can be downloaded progressively or played by a native `<video src>` element; clients that do not support byte-range requests may need to receive the full response
 - Memory exhaustion is possible in specific environments — supervise the process in production
 
 ## Acknowledgements
