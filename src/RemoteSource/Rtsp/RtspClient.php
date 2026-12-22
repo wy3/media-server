@@ -65,10 +65,22 @@ final class RtspClient extends EventEmitter
     private string $credentials = '';
 
     /** Digest 认证质询缓存（含 server 一次性 nonce，后续请求必须按 method+uri 重算） */
-    /** @var array{realm: string, nonce: string, algorithm: string, qop: string}|null */
+    /**
+     * @var array{
+     *     realm: string,
+     *     nonce: string,
+     *     algorithm: string,
+     *     qop: string,
+     *     opaque: string|null,
+     *     cnonce: string,
+     *     nc: int,
+     *     ha1: string,
+     *     username: string
+     * }|null
+     */
     private ?array $digestChallenge = null;
 
-    /** @var array<string, true> 本次 401/407 已尝试过的认证方案，避免对同一失败请求无限重试 */
+    /** @var array<string, true> 本次连接已尝试过的认证方案，避免对同一失败请求无限重试 */
     private array $triedAuthSchemes = [];
 
     /** @var string 当前认证质询所属方案（digest / basic） */
@@ -289,8 +301,6 @@ final class RtspClient extends EventEmitter
         $method = $this->pendingMethod;
         $this->pendingMethod = '';
         $this->pendingUri = '';
-        // 已认证的请求成功后清除本轮尝试记录；下次 401 时重新按 Digest → Basic 协商。
-        $this->triedAuthSchemes = [];
         if ($method === 'SETUP' && isset($headers['session'])) {
             $session = (string)$headers['session'];
             $parts = explode(';', $session);
@@ -446,7 +456,7 @@ final class RtspClient extends EventEmitter
      * 解析 401/407 认证挑战并重发被拒绝的请求。
      *
      * 认证方案按 Digest → Basic 尝试：每轮只用本次挑战新给出的参数重发原方法+URI。
-     * 一旦某个方案返回非 401，就锁定该方案并用于后续所有请求；再次 401 时切换到下一个方案。
+     * 成功回应后锁定该方案用于后续请求；仅在服务端再次 401 时切换到下一个方案。
      * 这同时满足一次性 nonce 设备和只支持 Basic 的设备。
      *
      * @param array<string, string> $headers 响应头（同名头已用 \n 聚合）
@@ -469,14 +479,43 @@ final class RtspClient extends EventEmitter
         foreach (explode("\n", $challenge) as $line) {
             if (preg_match('/^Digest\s+/i', $line) === 1) {
                 $fields = self::parseChallengeFields($line);
-                if (isset($fields['realm'], $fields['nonce'])) {
-                    $digest = [
-                        'realm' => $fields['realm'],
-                        'nonce' => $fields['nonce'],
-                        'algorithm' => $fields['algorithm'] ?? 'MD5',
-                        'qop' => $fields['qop'] ?? '',
-                    ];
+                if (!isset($fields['realm'], $fields['nonce'])) {
+                    continue;
                 }
+                $algorithm = strtoupper($fields['algorithm'] ?? 'MD5');
+                if ($algorithm !== 'MD5' && $algorithm !== 'MD5-SESS') {
+                    continue;
+                }
+                $qop = '';
+                foreach (array_map('trim', explode(',', $fields['qop'] ?? '')) as $candidate) {
+                    if (strtolower($candidate) === 'auth') {
+                        $qop = 'auth';
+                        break;
+                    }
+                }
+                // 同一 nonce 的后续请求必须沿用首轮 cnonce 并递增 nc。
+                $cnonce = bin2hex(random_bytes(8));
+                $username = strstr($this->credentials, ':', true);
+                if ($username === false) {
+                    $username = $this->credentials;
+                }
+                $password = substr($this->credentials, strlen($username) + 1);
+                $ha1 = md5($username . ':' . $fields['realm'] . ':' . $password);
+                if ($algorithm === 'MD5-SESS') {
+                    $ha1 = md5($ha1 . ':' . $fields['nonce'] . ':' . $cnonce);
+                }
+                $digest = [
+                    'realm' => $fields['realm'],
+                    'nonce' => $fields['nonce'],
+                    'algorithm' => $algorithm,
+                    'qop' => $qop,
+                    'opaque' => $fields['opaque'] ?? null,
+                    'cnonce' => $cnonce,
+                    'nc' => 0,
+                    'ha1' => $ha1,
+                    'username' => $username,
+                ];
+                break;
             } elseif (preg_match('/^Basic\s+/i', $line) === 1) {
                 $basic = true;
             }
@@ -489,13 +528,12 @@ final class RtspClient extends EventEmitter
         }
 
         $retryHeaders = [];
-        if ($digest !== null && !isset($this->triedAuthSchemes['digest'])
-            && strtoupper($digest['algorithm']) === 'MD5' && $digest['qop'] === '') {
+        if ($digest !== null && !isset($this->triedAuthSchemes['digest'])) {
             $this->triedAuthSchemes['digest'] = true;
             $this->digestChallenge = $digest;
             $this->authScheme = 'digest';
             $retryHeaders['Authorization'] = self::digestAuthorization(
-                $method, $uri, $this->credentials, $digest['realm'], $digest['nonce']
+                $method, $uri, $this->digestChallenge
             );
         } elseif ($basic && !isset($this->triedAuthSchemes['basic'])) {
             $this->triedAuthSchemes['basic'] = true;
@@ -541,25 +579,41 @@ final class RtspClient extends EventEmitter
     }
 
     /**
-     * 计算 RFC 2069 Digest 认证头（MD5，无 qop）。
+     * 计算 Digest 认证头。
      *
-     * response = md5(HA1:nonce:HA2)，HA1 = md5(user:realm:pass)，HA2 = md5(method:uri)。
+     * 无 qop 时使用 RFC 2069 的 response = md5(HA1:nonce:HA2)；
+     * qop=auth 时使用 RFC 2617 的 response = md5(HA1:nonce:nc:cnonce:auth:HA2)。
+     * HA1 已在挑战解析时按 MD5 / MD5-sess 规则算好，HA2 的 RTSP 方法保持请求行原始大小写。
      *
      * @param string $method RTSP 方法
      * @param string $uri 请求 URI
-     * @param string $credentials user:pass
-     * @param string $realm 认证域
-     * @param string $nonce 服务器随机数
+     * @param array{realm: string, nonce: string, algorithm: string, qop: string, opaque: string|null, cnonce: string, nc: int, ha1: string, username: string} $challenge 认证质询
      * @return string Authorization 头值
      */
-    public static function digestAuthorization(string $method, string $uri, string $credentials, string $realm, string $nonce): string
+    public static function digestAuthorization(string $method, string $uri, array $challenge): string
     {
-        [$user, $pass] = explode(':', $credentials, 2);
-        $ha1 = md5($user . ':' . $realm . ':' . $pass);
-        $ha2 = md5(strtolower($method) . ':' . $uri);
-        $response = md5($ha1 . ':' . $nonce . ':' . $ha2);
-        return 'Digest username="' . $user . '", realm="' . $realm . '", nonce="' . $nonce
-            . '", uri="' . $uri . '", response="' . $response . '"';
+        $ha2 = md5($method . ':' . $uri);
+        $authorization = 'Digest username="' . $challenge['username'] . '"'
+            . ', realm="' . $challenge['realm'] . '"'
+            . ', nonce="' . $challenge['nonce'] . '"'
+            . ', uri="' . $uri . '"';
+
+        if ($challenge['algorithm'] !== '') {
+            $authorization .= ', algorithm=' . $challenge['algorithm'];
+        }
+        if ($challenge['opaque'] !== null) {
+            $authorization .= ', opaque="' . $challenge['opaque'] . '"';
+        }
+
+        $response = md5($challenge['ha1'] . ':' . $challenge['nonce'] . ':' . $ha2);
+        if ($challenge['qop'] === 'auth') {
+            $nc = str_pad(strtoupper(dechex(++$challenge['nc'])), 8, '0', STR_PAD_LEFT);
+            $response = md5($challenge['ha1'] . ':' . $challenge['nonce'] . ':' . $nc
+                . ':' . $challenge['cnonce'] . ':auth:' . $ha2);
+            $authorization .= ', qop=auth, nc=' . $nc . ', cnonce="' . $challenge['cnonce'] . '"';
+        }
+
+        return $authorization . ', response="' . $response . '"';
     }
 
     /**
@@ -576,6 +630,16 @@ final class RtspClient extends EventEmitter
         $this->pendingUri = $uri;
         if ($method === 'SETUP' && isset($headers['Transport'])) {
             $this->lastSetupTransport = (string)$headers['Transport'];
+        }
+        if ($this->credentials !== '' && !isset($headers['Authorization'])
+            && $this->authScheme === 'digest' && $this->digestChallenge !== null) {
+            $challenge = $this->digestChallenge;
+            $headers['Authorization'] = self::digestAuthorization($method, $uri, $challenge);
+            $this->digestChallenge['nc'] = $challenge['nc'];
+        }
+        if ($this->credentials !== '' && !isset($headers['Authorization'])
+            && $this->authScheme === 'basic') {
+            $headers['Authorization'] = 'Basic ' . base64_encode($this->credentials);
         }
         $request = $method . ' ' . $uri . ' RTSP/1.0' . "\r\n";
         $request .= 'CSeq: ' . $this->cseq . "\r\n";

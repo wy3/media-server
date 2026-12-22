@@ -51,8 +51,9 @@ final class RtspSource extends EventEmitter
         $credentials = '';
         $parts = parse_url($url);
         if (is_array($parts) && isset($parts['user'])) {
-            $pass = $parts['pass'] ?? '';
-            $credentials = (string)$parts['user'] . ':' . $pass;
+            $user = rawurldecode((string)$parts['user']);
+            $pass = rawurldecode((string)($parts['pass'] ?? ''));
+            $credentials = $user . ':' . $pass;
             $url = $parts['scheme'] . '://' . $parts['host']
                 . (isset($parts['port']) ? ':' . $parts['port'] : '')
                 . ($parts['path'] ?? '') . (isset($parts['query']) ? '?' . $parts['query'] : '');

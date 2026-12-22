@@ -87,7 +87,7 @@ sequenceDiagram
 
 要点：
 
-- **认证**：`DESCCRIBE` 返回 `401` 且带 `WWW-Authenticate` 时，按挑战计算 Digest 摘要（realm / nonce / uri / response），重发 `DESCCRIBE`。Basic 认证同样支持。凭据在 URL 中（`rtsp://user:pass@host/...`），接口返回与日志按现有 `maskUrl` 脱敏。
+- **认证**：`OPTIONS` 或 `DESCRIBE` 返回 `401` 且带 `WWW-Authenticate` 时，按质询计算 Digest 摘要并重发被拒绝的请求。支持 RFC 2069（无 `qop`）与 RFC 2617（`qop=auth`、`MD5` / `MD5-sess`、`opaque`、`nc`、`cnonce`）；Basic 认证同样支持。凭据在 URL 中（`rtsp://user:pass@host/...`），读取时按百分号解码，接口返回与日志按现有 `maskUrl` 脱敏。
 - **交织帧格式**：TCP 流上 `$`（0x24）+ 1 字节通道号 + 2 字节长度（大端）+ 载荷。SETUP 时按轨道顺序为每路协商一对通道（第 n 路用 `2n` 收 RTP、`2n+1` 收 RTCP）；部分源站把第二路 RTP 放在通道 1，因此实现不按通道号奇偶预先过滤，所有通道的载荷统一交 RTP 解析：RTCP 包负载类型（PT 200+）不在 SDP 映射内，自然被忽略。解析器必须区分「信令文本行」与「二进制交织块」：以 `$` 开头且后接合法长度即按二进制处理，否则按 RTSP 文本行处理。
 - **会话保活**：`PLAY` 后按摄像头 `timeout`（SDP 或 `Session` 头，缺省 60s）的一半周期发送 `GET_PARAMETER`，避免被服务端判定超时踢除。
 - **超时**：连接建立 5s 无响应、读静默 15s 无任何数据（信令或 RTP）判定断线，触发上层重连。

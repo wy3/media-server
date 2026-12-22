@@ -913,7 +913,7 @@ check('H265 注入序列头 FourCC hvc1', count($injectedSeqs) === 1 && substr((
 $mApply->invoke($rtspSourceStub, $vpsB64, $spsB64, $ppsB64);
 check('H265 序列头重复注入不重复下发', count($injectedSeqs) === 1, 'got ' . count($injectedSeqs));
 
-// Digest：自洽断言（HA1/HA2/response 三段可独立复算）
+// Digest：RFC 2069 与 RFC 2617（qop=auth）兼容断言。
 $user = 'Mufasa';
 $realm = 'testrealm@host.org';
 $pass = 'Circle Of Life';
@@ -921,15 +921,69 @@ $nonce = 'dcd98b7102dd2f0e8b11d0f600bfb0c093';
 $method = 'DESCRIBE';
 $uri = '/live/cam1';
 $ha1 = md5($user . ':' . $realm . ':' . $pass);
-$ha2 = md5(strtolower($method) . ':' . $uri);
+$ha2 = md5($method . ':' . $uri);
 $expected = md5($ha1 . ':' . $nonce . ':' . $ha2);
-$auth = RtspClient::digestAuthorization($method, $uri, $user . ':' . $pass, $realm, $nonce);
+$challenge = [
+    'username' => $user,
+    'realm' => $realm,
+    'nonce' => $nonce,
+    'algorithm' => 'MD5',
+    'qop' => '',
+    'opaque' => null,
+    'cnonce' => '',
+    'nc' => 0,
+    'ha1' => $ha1,
+];
+$auth = RtspClient::digestAuthorization($method, $uri, $challenge);
 check('Digest username', str_contains($auth, 'username="' . $user . '"'));
 check('Digest realm', str_contains($auth, 'realm="' . $realm . '"'));
 check('Digest nonce', str_contains($auth, 'nonce="' . $nonce . '"'));
 check('Digest uri', str_contains($auth, 'uri="' . $uri . '"'));
-check('Digest response 可复算', str_contains($auth, 'response="' . $expected . '"'), $auth);
-check('Digest response 非空', str_contains($auth, 'response="'));
+check('Digest algorithm 裸 token', str_contains($auth, ', algorithm=MD5'));
+check('Digest response 可复算（RFC 2069）', str_contains($auth, 'response="' . $expected . '"'), $auth);
+check('RTSP 方法保持大写参与 HA2', $ha2 === md5('DESCRIBE:' . $uri));
+
+// RFC 2617 官方示例：qop=auth + nc + cnonce 时 response 必须按 H(HA1:nonce:nc:cnonce:qop:HA2) 计算。
+$rfc2617Realm = 'testrealm@host.com';
+$rfc2617Nonce = 'dcd98b7102dd2f0e8b11d0f600bfb0c093';
+$rfc2617Opaque = '5ccc069c403ebaf9f0171e9517f40e41';
+$rfc2617Cnonce = '0a4f113b';
+$rfc2617Uri = '/dir/index.html';
+$rfc2617Ha1 = md5('Mufasa:' . $rfc2617Realm . ':Circle Of Life');
+$rfc2617Ha2 = md5('GET:' . $rfc2617Uri);
+$rfc2617Expected = md5($rfc2617Ha1 . ':' . $rfc2617Nonce . ':00000001:' . $rfc2617Cnonce . ':auth:' . $rfc2617Ha2);
+$rfc2617Auth = RtspClient::digestAuthorization('GET', $rfc2617Uri, [
+    'username' => 'Mufasa',
+    'realm' => $rfc2617Realm,
+    'nonce' => $rfc2617Nonce,
+    'algorithm' => 'MD5',
+    'qop' => 'auth',
+    'opaque' => $rfc2617Opaque,
+    'cnonce' => $rfc2617Cnonce,
+    'nc' => 0,
+    'ha1' => $rfc2617Ha1,
+]);
+check('Digest qop=auth 官方 response', str_contains($rfc2617Auth, 'response="' . $rfc2617Expected . '"'), $rfc2617Auth);
+check('Digest qop/nc 裸 token', str_contains($rfc2617Auth, ', qop=auth, nc=00000001'));
+check('Digest cnonce 回传', str_contains($rfc2617Auth, ', cnonce="' . $rfc2617Cnonce . '"'));
+check('Digest opaque 回传', str_contains($rfc2617Auth, ', opaque="' . $rfc2617Opaque . '"'));
+
+// MD5-sess：会话 HA1 = H(H(user:realm:pass):nonce:cnonce)。
+$sessHa1 = md5($ha1 . ':' . $nonce . ':' . $rfc2617Cnonce);
+$sessExpected = md5($sessHa1 . ':' . $nonce . ':00000001:' . $rfc2617Cnonce . ':auth:' . $ha2);
+$sessAuth = RtspClient::digestAuthorization($method, $uri, [
+    'username' => $user,
+    'realm' => $realm,
+    'nonce' => $nonce,
+    'algorithm' => 'MD5-SESS',
+    'qop' => 'auth',
+    'opaque' => '',
+    'cnonce' => $rfc2617Cnonce,
+    'nc' => 0,
+    'ha1' => $sessHa1,
+]);
+check('Digest MD5-sess response', str_contains($sessAuth, 'response="' . $sessExpected . '"'), $sessAuth);
+check('Digest 空 opaque 原样回传', str_contains($sessAuth, ', opaque=""'));
 
 // Session 头 timeout 解析：保活周期取 timeout 的一半，服务端未声明时缺省 60 秒
 $parseTimeout = new ReflectionMethod(RtspClient::class, 'parseSessionTimeout');
