@@ -10,9 +10,11 @@
 |---|---|
 | 支持协议 | RTSP over TCP，RTP over RTSP 交织模式（interleaved） |
 | 视频编码 | H.264 / H.265 |
-| 音频编码 | AAC；G.711（PCMU/PCMA）按音频策略忽略 |
+| 音频编码 | AAC 直通；G.711（PCMU/PCMA）在 relay worker 内转码为 AAC，详见 [rtsp-audio.md](./rtsp-audio.md) |
 | 不支持 | UDP 传输、加密流（RTSP over TLS）、条件接收 |
-| 转码 | 不做。编码不在支持范围时明确报错 |
+| 转码 | 仅音频 G.711 → AAC；视频不做转码，编码不在支持范围时明确报错 |
+
+> 音频功能的完整说明（支持编码、数据流、执行位置、依赖构建、容量与测试）见 [rtsp-audio.md](./rtsp-audio.md)。
 
 选择 TCP 交织作为首版传输的原因：
 
@@ -132,7 +134,7 @@ RTP 头 timestamp 是 90kHz 的显示时间戳（PTS）且为 32 位计数，先
 
 音频（RFC 3640，AAC-hbr，sdp fmtp `mode=AAC-hbr`）：一个 RTP 包可携带多个访问单元（AU）。载荷前 2 字节是 AU 头总位数（单位 bit），随后是按位域打包的 AU 头：首 AU 为 `AU-size(sizelength 位) + AU-Index(indexlength 位)`，后续 AU 为 `AU-size + AU-Index-Delta(indexdeltalength 位)`；AU 数据区按各 AU 头声明的 size 依次切分，每段为一个 raw AAC 帧。时间戳以包 RTP timestamp 为基准（32 位回绕展开后锚定到首帧），包内第 k 个 AU 的显示时间递增 1024 个采样。首个 AU 构造 AAC 序列头（`AudioSpecificConfig`），与 `MpegTsDemuxer::handleAudio` 相同处理。
 
-G.711（PCMU=0 / PCMA=8）：现有录像与浏览器播放链路只支持 AAC，不转码。`audioPolicy=use` 时在启动阶段解析 SDP 发现 G.711 即报错并提示改用 `ignore` 或在摄像头侧配置 AAC；`audioPolicy=ignore` 时只取视频轨道。
+G.711（PCMU=0 / PCMA=8）：现有录像与浏览器播放链路只支持 AAC，因此在 relay worker 内转码为 AAC。`audioPolicy=use` 时启动阶段解析 SDP 发现 G.711 后，PHP 查表反压扩为 16-bit PCM，攒满编码器帧长后经 FFI 调用 libavcodec 的 native AAC 编码器，输出 raw AAC 帧接入现有 FLV 发布链路；`audioPolicy=ignore` 时只取视频轨道。每路转码流独立一个编码器上下文，FFI 或 AAC 编码器不可用时明确报错。详见 [rtsp-audio.md](./rtsp-audio.md)。
 
 ## 6. 与拉流框架的集成点
 
@@ -202,7 +204,7 @@ if ($type === 'rtsp') {
 | 风险 | 处理方式 |
 |---|---|
 | 摄像头仅支持 UDP 传输 | 明确报错提示，不静默降级；UDP 传输后续按需扩展 |
-| 音频为 G.711 且策略为 use | 启动阶段报错，提示改策略或摄像头侧配置 AAC |
+| 音频为 G.711 且策略为 use | relay worker 内转码为 AAC（PHP 查表反压扩 + FFI libavcodec native AAC 编码）；FFI 或编码器不可用时报错。容量与内存影响见 [rtsp-audio.md](./rtsp-audio.md) |
 | RTP 时间戳跳变 / 源端时间戳不连续 | 32 位回绕按有符号差展开；首帧锚定到 0；带 B 帧的 PTS 回跳按观察窗口推导严格递增的 DTS 与非负 CTS，不直接透传 RTP 时间戳 |
 | 交织解析与信令文本混流 | 以 `$` 前缀 + 长度合法性判定二进制；解析失败即断线重连 |
 | 序列头只发一次 | 与 HLS 一致：会话内只发一次，重复 SPS/PPS/VPS 不重复下发 |

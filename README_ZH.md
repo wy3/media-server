@@ -324,6 +324,7 @@ PHP 8.3.6 / event 3.2.0）、1080p30 4096 kb/s、Linux ffmpeg `-c copy` 推流
 | [tests/bench/PROCEDURE.md](tests/bench/PROCEDURE.md) | 完整测试流程、环境准备、指标统计方式、常见问题 |
 | [tests/bench/RESULTS.md](tests/bench/RESULTS.md) | 最新多进程性能数据与分析 |
 | [tests/bench/RESULTS_EN.md](tests/bench/RESULTS_EN.md) | Full data and analysis (English) |
+| [docs/rtsp-audio.md](docs/rtsp-audio.md) | RTSP 音频功能说明（支持编码、G.711 转 AAC、容量与测试） |
 | [tests/bench/README.md](tests/bench/README.md) | 测试套件使用说明 |
 
 复现命令：
