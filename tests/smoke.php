@@ -377,9 +377,33 @@ check('索引含起始时间', ($files[0]['start'] ?? null) === 1000);
 check('索引含文件名', ($files[0]['file'] ?? null) === 'seg_1.mp4');
 check('recordings.db 已创建', is_file($tmpRoot . '/recordings.db'));
 
+echo "== RelaySourceManager（数字字符串 id） ==\n";
+$relayDb = $tmpRoot . '/relay_sources.db';
+$relayPdo = \MediaServer\RemoteSource\Common\RelaySourceStore::open($relayDb);
+$now = timestamp();
+$st = $relayPdo->prepare('INSERT INTO relay_sources
+    (id, name, type, url, local_path, auto_start, auto_record, audio_policy, headers_json, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+$st->execute(['301', 'test', 'rtsp', 'rtsp://127.0.0.1/stream', '/live/test', 0, 0, 'use', '{}', $now, $now]);
+$st = $relayPdo->prepare('INSERT INTO relay_runtime
+    (source_id, status, reason, retry_count, owner_pid, epoch, desired_running, last_start_at, last_connected_at,
+     last_error_at, bytes_read_rate, video_codec_name, audio_codec_name, video_width, video_height, video_fps, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+$st->execute(['301', 'CONNECTING', '', 0, 0, 0, 0, 0, 0, 0, 0, '', '', 0, 0, 0, $now]);
+$manager = new \MediaServer\RemoteSource\Common\RelaySourceManager(
+    $relayDb,
+    static function (int $pid, array $event): void {},
+    static function (string $path): bool { return false; }
+);
+$listed = $manager->list();
+check('数字字符串 id 恢复运行状态不崩溃', count($listed) === 1);
+check('数字字符串 id 列表保持字符串', ($listed[0]['id'] ?? null) === '301');
+check('数字字符串 id 状态归一为 STOPPED', ($listed[0]['status'] ?? null) === 'STOPPED');
+
 // 清理临时库（WAL 模式下可能残留 -wal/-shm）
 foreach (['', '-wal', '-shm'] as $suffix) {
     @unlink($tmpRoot . '/recordings.db' . $suffix);
+    @unlink($tmpRoot . '/relay_sources.db' . $suffix);
 }
 @rmdir($tmpRoot);
 
