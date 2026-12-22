@@ -266,6 +266,37 @@ check('下一个 I 帧清除 broken 状态', $bus->seqState()['gopBroken'] === 0
 check('恢复后可写普通帧', $bus->write(str_repeat('S', 128)) > $recoverySeq);
 $bus->destroy();
 
+echo "== 共享内存布局默认值 ==\n";
+// 模拟段头尚未写完的消费者：构造参数提供权威布局，read() 不应因 frameSlots=0 除零。
+$layoutArena = random_int(100001, 200000);
+$layoutSlotSize = 4096 + 4 * 65536 + 24 * 40 + 1 * 4096;
+$layoutPath = '/live/smoke-layout-' . bin2hex(random_bytes(4));
+$layoutKey = SharedMemoryFrameBus::keyForArena($layoutArena);
+$layoutShm = @shmop_open($layoutKey, 'n', 0644, $layoutSlotSize * 4);
+if ($layoutShm !== false) {
+    shmop_write($layoutShm, str_repeat("\0", $layoutSlotSize), $layoutSlotSize);
+    $layoutBus = new SharedMemoryFrameBus(
+        $layoutPath,
+        false,
+        $layoutArena,
+        1,
+        4,
+        $layoutSlotSize,
+        24,
+        1
+    );
+    check('消费者构造参数保留 frameSlots', $layoutBus->frameSlots() === 24);
+    check('消费者构造参数保留 gopBlocks', $layoutBus->gopBlocks() === 1);
+    check('段头未就绪时 read 不除零', $layoutBus->read(1) === null);
+    $layoutBus->close();
+    shmop_delete($layoutShm);
+    shmop_close($layoutShm);
+} else {
+    check('消费者构造参数保留 frameSlots', false, 'failed to create layout shm');
+    check('消费者构造参数保留 gopBlocks', false, 'failed to create layout shm');
+    check('段头未就绪时 read 不除零', false, 'failed to create layout shm');
+}
+
 echo "== mp4 hvc1 box ==\n";
 $hvcMoov = Mp4Muxer::moov(['codec' => 'h265', 'hvcC' => str_repeat("\x01", 64), 'width' => 1920, 'height' => 1080]);
 check('HEVC moov 含 hvc1 样本条目', str_contains($hvcMoov, 'hvc1'));
@@ -377,9 +408,33 @@ check('索引含起始时间', ($files[0]['start'] ?? null) === 1000);
 check('索引含文件名', ($files[0]['file'] ?? null) === 'seg_1.mp4');
 check('recordings.db 已创建', is_file($tmpRoot . '/recordings.db'));
 
+echo "== RelaySourceManager（数字字符串 id） ==\n";
+$relayDb = $tmpRoot . '/relay_sources.db';
+$relayPdo = \MediaServer\RemoteSource\Common\RelaySourceStore::open($relayDb);
+$now = timestamp();
+$st = $relayPdo->prepare('INSERT INTO relay_sources
+    (id, name, type, url, local_path, auto_start, auto_record, audio_policy, headers_json, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+$st->execute(['301', 'test', 'rtsp', 'rtsp://127.0.0.1/stream', '/live/test', 0, 0, 'use', '{}', $now, $now]);
+$st = $relayPdo->prepare('INSERT INTO relay_runtime
+    (source_id, status, reason, retry_count, owner_pid, epoch, desired_running, last_start_at, last_connected_at,
+     last_error_at, bytes_read_rate, video_codec_name, audio_codec_name, video_width, video_height, video_fps, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+$st->execute(['301', 'CONNECTING', '', 0, 0, 0, 0, 0, 0, 0, 0, '', '', 0, 0, 0, $now]);
+$manager = new \MediaServer\RemoteSource\Common\RelaySourceManager(
+    $relayDb,
+    static function (int $pid, array $event): void {},
+    static function (string $path): bool { return false; }
+);
+$listed = $manager->list();
+check('数字字符串 id 恢复运行状态不崩溃', count($listed) === 1);
+check('数字字符串 id 列表保持字符串', ($listed[0]['id'] ?? null) === '301');
+check('数字字符串 id 状态归一为 STOPPED', ($listed[0]['status'] ?? null) === 'STOPPED');
+
 // 清理临时库（WAL 模式下可能残留 -wal/-shm）
 foreach (['', '-wal', '-shm'] as $suffix) {
     @unlink($tmpRoot . '/recordings.db' . $suffix);
+    @unlink($tmpRoot . '/relay_sources.db' . $suffix);
 }
 @rmdir($tmpRoot);
 
@@ -913,7 +968,7 @@ check('H265 注入序列头 FourCC hvc1', count($injectedSeqs) === 1 && substr((
 $mApply->invoke($rtspSourceStub, $vpsB64, $spsB64, $ppsB64);
 check('H265 序列头重复注入不重复下发', count($injectedSeqs) === 1, 'got ' . count($injectedSeqs));
 
-// Digest：自洽断言（HA1/HA2/response 三段可独立复算）
+// Digest：RFC 2069 与 RFC 2617（qop=auth）兼容断言。
 $user = 'Mufasa';
 $realm = 'testrealm@host.org';
 $pass = 'Circle Of Life';
@@ -921,15 +976,69 @@ $nonce = 'dcd98b7102dd2f0e8b11d0f600bfb0c093';
 $method = 'DESCRIBE';
 $uri = '/live/cam1';
 $ha1 = md5($user . ':' . $realm . ':' . $pass);
-$ha2 = md5(strtolower($method) . ':' . $uri);
+$ha2 = md5($method . ':' . $uri);
 $expected = md5($ha1 . ':' . $nonce . ':' . $ha2);
-$auth = RtspClient::digestAuthorization($method, $uri, $user . ':' . $pass, $realm, $nonce);
+$challenge = [
+    'username' => $user,
+    'realm' => $realm,
+    'nonce' => $nonce,
+    'algorithm' => 'MD5',
+    'qop' => '',
+    'opaque' => null,
+    'cnonce' => '',
+    'nc' => 0,
+    'ha1' => $ha1,
+];
+$auth = RtspClient::digestAuthorization($method, $uri, $challenge);
 check('Digest username', str_contains($auth, 'username="' . $user . '"'));
 check('Digest realm', str_contains($auth, 'realm="' . $realm . '"'));
 check('Digest nonce', str_contains($auth, 'nonce="' . $nonce . '"'));
 check('Digest uri', str_contains($auth, 'uri="' . $uri . '"'));
-check('Digest response 可复算', str_contains($auth, 'response="' . $expected . '"'), $auth);
-check('Digest response 非空', str_contains($auth, 'response="'));
+check('Digest algorithm 裸 token', str_contains($auth, ', algorithm=MD5'));
+check('Digest response 可复算（RFC 2069）', str_contains($auth, 'response="' . $expected . '"'), $auth);
+check('RTSP 方法保持大写参与 HA2', $ha2 === md5('DESCRIBE:' . $uri));
+
+// RFC 2617 官方示例：qop=auth + nc + cnonce 时 response 必须按 H(HA1:nonce:nc:cnonce:qop:HA2) 计算。
+$rfc2617Realm = 'testrealm@host.com';
+$rfc2617Nonce = 'dcd98b7102dd2f0e8b11d0f600bfb0c093';
+$rfc2617Opaque = '5ccc069c403ebaf9f0171e9517f40e41';
+$rfc2617Cnonce = '0a4f113b';
+$rfc2617Uri = '/dir/index.html';
+$rfc2617Ha1 = md5('Mufasa:' . $rfc2617Realm . ':Circle Of Life');
+$rfc2617Ha2 = md5('GET:' . $rfc2617Uri);
+$rfc2617Expected = md5($rfc2617Ha1 . ':' . $rfc2617Nonce . ':00000001:' . $rfc2617Cnonce . ':auth:' . $rfc2617Ha2);
+$rfc2617Auth = RtspClient::digestAuthorization('GET', $rfc2617Uri, [
+    'username' => 'Mufasa',
+    'realm' => $rfc2617Realm,
+    'nonce' => $rfc2617Nonce,
+    'algorithm' => 'MD5',
+    'qop' => 'auth',
+    'opaque' => $rfc2617Opaque,
+    'cnonce' => $rfc2617Cnonce,
+    'nc' => 0,
+    'ha1' => $rfc2617Ha1,
+]);
+check('Digest qop=auth 官方 response', str_contains($rfc2617Auth, 'response="' . $rfc2617Expected . '"'), $rfc2617Auth);
+check('Digest qop/nc 裸 token', str_contains($rfc2617Auth, ', qop=auth, nc=00000001'));
+check('Digest cnonce 回传', str_contains($rfc2617Auth, ', cnonce="' . $rfc2617Cnonce . '"'));
+check('Digest opaque 回传', str_contains($rfc2617Auth, ', opaque="' . $rfc2617Opaque . '"'));
+
+// MD5-sess：会话 HA1 = H(H(user:realm:pass):nonce:cnonce)。
+$sessHa1 = md5($ha1 . ':' . $nonce . ':' . $rfc2617Cnonce);
+$sessExpected = md5($sessHa1 . ':' . $nonce . ':00000001:' . $rfc2617Cnonce . ':auth:' . $ha2);
+$sessAuth = RtspClient::digestAuthorization($method, $uri, [
+    'username' => $user,
+    'realm' => $realm,
+    'nonce' => $nonce,
+    'algorithm' => 'MD5-SESS',
+    'qop' => 'auth',
+    'opaque' => '',
+    'cnonce' => $rfc2617Cnonce,
+    'nc' => 0,
+    'ha1' => $sessHa1,
+]);
+check('Digest MD5-sess response', str_contains($sessAuth, 'response="' . $sessExpected . '"'), $sessAuth);
+check('Digest 空 opaque 原样回传', str_contains($sessAuth, ', opaque=""'));
 
 // Session 头 timeout 解析：保活周期取 timeout 的一半，服务端未声明时缺省 60 秒
 $parseTimeout = new ReflectionMethod(RtspClient::class, 'parseSessionTimeout');

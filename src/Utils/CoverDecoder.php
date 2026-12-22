@@ -185,7 +185,7 @@ final class CoverDecoder
         // 若传 false，FFI 不持有该内存，GC 不会释放，每次解码泄漏一块 extradata。
         $extradata = $avutil->new('uint8_t[' . strlen($sequenceHeader) . ']');
         \FFI::memcpy($extradata, $sequenceHeader, strlen($sequenceHeader));
-        $ctx->extradata = \FFI::cast('uint8_t*', \FFI::addr($extradata));
+        $ctx->extradata = $avutil->cast('uint8_t*', \FFI::addr($extradata));
         $ctx->extradata_size = strlen($sequenceHeader);
         if ($avcodec->avcodec_open2($ctx, $codec, null) < 0) {
             $avcodec->avcodec_free_context(\FFI::addr($ctx));
@@ -205,7 +205,7 @@ final class CoverDecoder
             \FFI::memset($packet, 0, \FFI::sizeof($packet));
             $pktData = $avutil->new('uint8_t[' . strlen($nalu) . ']');
             \FFI::memcpy($pktData, $nalu, strlen($nalu));
-            $packet->data = \FFI::cast('uint8_t*', \FFI::addr($pktData));
+            $packet->data = $avutil->cast('uint8_t*', \FFI::addr($pktData));
             $packet->size = strlen($nalu);
             $packet->pts = $i;
 

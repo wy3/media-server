@@ -38,7 +38,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         git unzip curl ca-certificates procps net-tools iproute2 \
     && docker-php-ext-install -j"$(nproc)" pcntl posix shmop sockets pdo_sqlite ffi \
     && yes '' | pecl install event \
-    && docker-php-ext-enable event \
+    && (docker-php-ext-enable event || true) \
+    && rm -f /usr/local/etc/php/conf.d/*event*.ini \
+    && printf 'extension=event.so\n' > /usr/local/etc/php/conf.d/zz-event.ini \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

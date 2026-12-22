@@ -115,7 +115,9 @@ class SharedMemoryFrameBusConsumer
             (int)$layout['arena'],
             (int)$layout['slot'],
             isset($layout['slotsPerArena']) ? max(1, (int)$layout['slotsPerArena']) : 0,
-            (int)($layout['slotSize'] ?? 0)
+            (int)($layout['slotSize'] ?? 0),
+            isset($layout['frameSlots']) ? max(1, (int)$layout['frameSlots']) : 0,
+            isset($layout['gopBlocks']) ? max(1, (int)$layout['gopBlocks']) : 0
         );
     }
 

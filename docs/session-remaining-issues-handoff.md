@@ -1,14 +1,14 @@
 # 会话剩余问题交接
 
-本文记录 2026-12-21 会话处理 RTSP 稳定性、解码质量、内存泄漏、Workerman status busy、Docker 部署后仍未闭环的事项，以及 2026-12-22 完成的录像页面、自动录像开关与回放边下边播改造。已解决的问题见对应提交。
+本文记录 2026-12-21 会话处理 RTSP 稳定性、解码质量、内存泄漏、Workerman status busy、Docker 部署后仍未闭环的事项，以及 2026-12-22 完成的录像页面、自动录像开关、回放边下边播、RTSP 仅 Digest 认证和 control 启动崩溃修复。已解决的问题见对应提交。
 
 ## 当前状态
 
 | 项 | 状态 |
 |---|---|
-| 工作分支 | `develop`（本轮全部修复已提交：`8897d56`、`375b853`） |
-| 分支同步 | `develop` 领先 `master` 6 个提交（`8897d56`、`375b853` 及原有 4 个） |
-| 运行时 | WorkerMan 全部 8 个 worker 稳定运行（record exit_count=0） |
+| 工作分支 | `develop`（本轮全部修复已提交：`8897d56`、`375b853`、`487d3fc`、`328f80b`） |
+| 分支同步 | `develop` 领先 `origin/develop` 1 个提交（`328f80b`）；`origin/develop` 指向 `487d3fc` |
+| 运行时 | WorkerMan 全部 8 个 worker 稳定运行（record exit_count=0）；control 数字字符串 id 启动崩溃已修复 |
 | 演示 relay | 6 路 STOPPED；测试源 `test_hik_rtsp` RUNNING，可正常播放 |
 | Docker 构建 | 已通过 FFmpeg 编译；FFI 扩展缺 libffi-dev 已修复；后续阶段待验证 |
 
@@ -28,6 +28,25 @@
 6. DESCRIBE 的 SDP body 按 `Content-Length` 读取，避免把 SDP 当作后续信令误解析
 
 验证：在 WSL 中直接运行 `RtspClient` 连接真实摄像头，`sdp` 收到 1 路 H264 轨道，`PLAY ready` 回调触发，连续收到 300+ 个交织 RTP 包（约 0.9 MB），握手和收流均正常。
+
+### RTSP 仅 Digest 认证登录失败（已提交 `487d3fc`）
+
+用户反馈海康摄像头关闭 Basic、只启用 Digest 后拉流无法登录。根因是旧实现只支持 RFC 2069 的无 `qop` 摘要，遇到海康常见的 `qop="auth"` 质询会直接放弃；且没有回传 `opaque`、`algorithm`、`qop`、`nc`、`cnonce`，HA2 还把 RTSP 方法错误转成小写。
+
+修复：
+- `RtspClient` 解析完整 Digest 质询，支持 `MD5` / `MD5-sess` 与 `qop=auth`，保留无 `qop` 和 Basic 回退
+- Authorization 原样回传 `opaque`，按同一 nonce 递增 `nc`，HA2 使用请求行原始方法
+- `RtspSource` 从 URL 提取账号密码时做百分号解码
+- 验证：`php tests/smoke.php` 229 项通过；反射验证海康式 `qop=auth` 质询可生成正确 Authorization
+
+### control worker 因数字字符串 id 启动崩溃（已提交 `328f80b`）
+
+Docker 日志显示 control worker 以退出码 64000 循环重启：`RelaySourceManager::persist(): Argument #1 ($id) must be of type string, int given`。根因是 SQLite 中 `relay_runtime.source_id = "301"`，PHP 数组键把数字字符串自动转成整数；`strict_types=1` 下传给 `persist(string $id)` 触发 `TypeError`。
+
+修复：
+- `RelaySourceManager` 构造加载、`list()`、`dispatchPending()`、`unregisterWorker()` 等遍历配置 id 时统一转回字符串
+- 新增 smoke 回归：数字字符串 id 的 runtime 行可正常恢复为 `STOPPED`，列表中 id 保持字符串
+- 验证：`php tests/smoke.php` 232 项通过
 
 ### 海康 RTSP 关键帧被丢弃导致无法播放
 
@@ -79,8 +98,10 @@ control 启动时恢复了一条指向 `/live/test_hik_rtsp` 的残留录像任�
 
 - `8897d56`：RTSP 认证/关键帧、录像自动开关、标准 MP4 回放与清理
 - `375b853`：回填 mdhd/tkhd duration 使回放时间轴可拖动
+- `487d3fc`：RTSP 仅 Digest 认证支持（RFC 2617 `qop=auth`）
+- `328f80b`：修复数字字符串 id 导致 control worker 启动崩溃
 
-`develop` 领先 `master` 6 个提交。需要发布时，将 develop 合并回 master（`git checkout master && git merge --ff-only develop` 或按团队流程发 PR）。
+`develop` 当前领先 `origin/develop` 1 个提交（`328f80b`）。需要发布时，按团队流程推送并把 develop 合并回 master。
 
 ### 3. 演示环境 relay 状态
 
@@ -123,7 +144,9 @@ bash tests/restart_relay.sh \
 | `4b538da` | record worker revoke 崩溃修复（shm 目录缺失 + shmop_close 弃用） |
 | `8897d56` | RTSP 认证/关键帧、自动录像开关、标准 MP4 回放与清理、录像页面修复 |
 | `375b853` | 回填 mdhd/tkhd duration 使回放时间轴可拖动 |
+| `487d3fc` | RTSP 仅 Digest 认证：RFC 2617 `qop=auth`、MD5-sess、opaque/nc/cnonce、URL 凭据解码 |
+| `328f80b` | 修复数字字符串 id 导致 control worker 启动崩溃 |
 
 ## 工作区改动
 
-无。本轮全部改动已提交到 `develop`。
+`workerman.log` 有运行产生的未提交改动，不属于代码修复。其余本轮改动已提交到 `develop`。

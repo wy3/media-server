@@ -35,7 +35,8 @@ final class RelaySourceManager
         RelaySourceStore::open($dbFile);
 
         foreach (RelaySourceStore::listSources() as $row) {
-            $this->sources[(string)$row['id']] = $this->rowToSource($row);
+            $id = (string)$row['id'];
+            $this->sources[$id] = $this->rowToSource($row);
         }
         $default = [
             'status' => 'STOPPED', 'reason' => '', 'retryCount' => 0, 'ownerPid' => 0,
@@ -44,6 +45,7 @@ final class RelaySourceManager
             'videoWidth' => 0, 'videoHeight' => 0, 'videoFps' => 0,
         ];
         foreach (RelaySourceStore::listRuntime() as $id => $row) {
+            $id = (string)$id;
             $this->runtime[$id] = array_merge($default, [
                 'status' => (string)$row['status'],
                 'reason' => (string)$row['reason'],
@@ -63,6 +65,7 @@ final class RelaySourceManager
             ]);
         }
         foreach ($this->sources as $id => $source) {
+            $id = (string)$id;
             if (!isset($this->runtime[$id])) {
                 $this->runtime[$id] = $default;
             }
@@ -86,6 +89,7 @@ final class RelaySourceManager
     {
         $out = [];
         foreach ($this->sources as $id => $source) {
+            $id = (string)$id;
             $runtime = $this->runtime[$id] ?? [];
             $out[] = [
                 'id' => $id,
@@ -160,6 +164,7 @@ final class RelaySourceManager
             return ['ok' => false, 'reason' => 'invalid audioPolicy'];
         }
         foreach ($this->sources as $otherId => $source) {
+            $otherId = (string)$otherId;
             if ($otherId !== $id && $source['localPath'] === $localPath) {
                 return ['ok' => false, 'reason' => 'localPath already used by ' . $otherId];
             }
@@ -314,6 +319,7 @@ final class RelaySourceManager
     private function dispatchPending(): void
     {
         foreach ($this->sources as $id => $source) {
+            $id = (string)$id;
             $runtime = $this->runtime[$id];
             if (!$source['autoStart'] || !($runtime['desiredRunning'] ?? false)) {
                 continue;
@@ -336,6 +342,7 @@ final class RelaySourceManager
     {
         unset($this->workers[$pid]);
         foreach ($this->runtime as $id => $runtime) {
+            $id = (string)$id;
             if ($runtime['ownerPid'] === $pid && in_array($runtime['status'], ['CONNECTING', 'RUNNING', 'RETRYING'], true)) {
                 $runtime['status'] = 'RETRYING';
                 $runtime['reason'] = 'worker lost';

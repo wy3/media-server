@@ -185,7 +185,9 @@ final class CoverProcess
                 $arena,
                 $slot,
                 $slotsPerArena,
-                $slotSize
+                $slotSize,
+                isset($shm['frameSlots']) ? max(1, (int)$shm['frameSlots']) : 0,
+                isset($shm['gopBlocks']) ? max(1, (int)$shm['gopBlocks']) : 0
             );
             // 一次读完整段头 364B：同时完成「归属校验 + 发布进度 + 编码类型判定」。
             // 若先 validate() 再 seqState() 会读两次（264B + 92B），
