@@ -250,7 +250,11 @@ class StreamRegistryControl
         }
         $msg = json_decode($line, true);
         if (!is_array($msg) || !isset($msg['op'])) {
-            $conn->send(json_encode(['mid' => $msg['mid'] ?? 0, 'ok' => false, 'reason' => 'bad request']) . "\n");
+            // 仅对带 mid 的请求回复，避免 mid=0 的非法报文产生无 op 的回复
+            $mid = is_array($msg) ? (int)($msg['mid'] ?? 0) : 0;
+            if ($mid > 0) {
+                $conn->send(json_encode(['mid' => $mid, 'ok' => false, 'reason' => 'bad request']) . "\n");
+            }
             return;
         }
         $op = (string)$msg['op'];
@@ -445,7 +449,7 @@ class StreamRegistryControl
             case 'record.load':
                 $workerId = (string)($msg['workerId'] ?? '');
                 if (!isset(self::$recordWorkers[$workerId])) {
-                    $conn->send(json_encode(['mid' => $mid, 'ok' => false, 'reason' => 'not registered']) . "\n");
+                    $conn->send(json_encode(['mid' => $mid, 'ok' => false, 'reason' => 'not registered', 'op' => 'record.load']) . "\n");
                     break;
                 }
                 $worker = &self::$recordWorkers[$workerId];
@@ -533,7 +537,7 @@ class StreamRegistryControl
 
             // ── admin ──
             case 'admin.list':
-                logger()->info('[registry] admin.list streams={n}', ['n' => count(self::$streams)]);
+                logger()->debug('[registry] admin.list streams={n}', ['n' => count(self::$streams)]);
                 $paths = array_keys(self::$streams);
                 $infos = [];
                 foreach ($paths as $path) {
@@ -594,7 +598,8 @@ class StreamRegistryControl
 
             case 'admin.cover.set':
                 self::handleCoverSet($msg);
-                $conn->send(json_encode(['mid' => $mid, 'ok' => true]) . "\n");
+                // 带 op 字段，避免与 hello 的 mid=0 ok 回复混淆
+                $conn->send(json_encode(['mid' => $mid, 'ok' => true, 'op' => 'admin.cover.set']) . "\n");
                 break;
 
             case 'admin.relay.list':
@@ -672,7 +677,7 @@ class StreamRegistryControl
                 break;
 
             default:
-                $conn->send(json_encode(['mid' => $mid, 'ok' => false, 'reason' => "unknown op: $op"]) . "\n");
+                $conn->send(json_encode(['mid' => $mid, 'ok' => false, 'reason' => "unknown op: $op", 'op' => $op]) . "\n");
         }
     }
 

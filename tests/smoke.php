@@ -1124,6 +1124,43 @@ $ref3->invoke($nonIdrDemux, buildAnnexB($nonIdrNalus), 100, 100);
 check('HLS H264 非 IDR 帧（首字节 0x41）不被误判为 HEVC', count($nonIdrFrames) === 1, 'got ' . count($nonIdrFrames));
 check('HLS H264 非 IDR 帧封装为 AVC 首字节 0x27', count($nonIdrFrames) === 1 && ord(substr((string)$nonIdrFrames[0], 0, 1)) === 0x27);
 
+echo "== 注册中心客户端握手判定 ==\n";
+$registryClient = new StreamRegistryClient('127.0.0.1:1', 'cover');
+$handleMessage = new ReflectionMethod(StreamRegistryClient::class, 'handleMessage');
+$handleMessage->setAccessible(true);
+$handshakenProp = new ReflectionProperty(StreamRegistryClient::class, 'handshaken');
+$outboxProp = new ReflectionProperty(StreamRegistryClient::class, 'outbox');
+
+// 真实 hello 回复：未握手、mid=0、ok=true、无 op/paths → 握手成功并清空 outbox
+$handshakenProp->setValue($registryClient, false);
+$outboxProp->setValue($registryClient, [['mid' => 0, 'op' => 'stats.report']]);
+$handleMessage->invoke($registryClient, ['mid' => 0, 'ok' => true]);
+check('hello 回复触发握手', $handshakenProp->getValue($registryClient) === true);
+check('握手成功后清空 outbox', $outboxProp->getValue($registryClient) === []);
+
+// 带 op 的 mid=0 回复（admin.cover.set）不触发握手、不清空 outbox
+$handshakenProp->setValue($registryClient, false);
+$outboxProp->setValue($registryClient, [['mid' => 0, 'op' => 'stats.report']]);
+$handleMessage->invoke($registryClient, ['mid' => 0, 'ok' => true, 'op' => 'admin.cover.set']);
+check('带 op 的 mid=0 回复不触发握手', $handshakenProp->getValue($registryClient) === false);
+check('带 op 的 mid=0 回复不清空 outbox', count($outboxProp->getValue($registryClient)) === 1);
+
+// record.load 的 not registered 回复（带 op、ok=false）不触发握手
+$handleMessage->invoke($registryClient, ['mid' => 0, 'ok' => false, 'reason' => 'not registered', 'op' => 'record.load']);
+check('record.load not registered 回复不触发握手', $handshakenProp->getValue($registryClient) === false);
+
+// 无 op 但 ok=false 的回复不触发握手
+$handleMessage->invoke($registryClient, ['mid' => 0, 'ok' => false, 'reason' => 'unknown op: x']);
+check('ok=false 的无 op 回复不触发握手', $handshakenProp->getValue($registryClient) === false);
+check('ok=false 的无 op 回复不清空 outbox', count($outboxProp->getValue($registryClient)) === 1);
+
+// 已握手后再次收到 mid=0 ok 回复不再进入握手分支，不清空 outbox
+$handshakenProp->setValue($registryClient, true);
+$outboxProp->setValue($registryClient, [['mid' => 0, 'op' => 'stats.report']]);
+$handleMessage->invoke($registryClient, ['mid' => 0, 'ok' => true]);
+check('已握手后 mid=0 ok 回复不清空 outbox', count($outboxProp->getValue($registryClient)) === 1);
+check('已握手状态保持不变', $handshakenProp->getValue($registryClient) === true);
+
 echo "\n";
 echo $failed === 0
     ? "ALL {$passed} CHECK(S) PASSED\n"
