@@ -123,7 +123,6 @@ trait RtmpChunkHandlerTrait
             //找出当前的流所属的包
             $p = $this->allPackets[$csId] ?? null;
             if ($p === null) {
-                logger()->info("new packet csid {$csId}");
                 $p = new RtmpPacket();
                 $p->chunkStreamId = $csId;
                 $this->allPackets[$csId] = $p;
@@ -154,7 +153,7 @@ trait RtmpChunkHandlerTrait
      * @param $packet
      * @return string
      */
-    public function rtmpChunksCreate(RtmpPacket &$packet): string
+    public function rtmpChunksCreate(RtmpPacket $packet): string
     {
         $baseHeader = $this->rtmpChunkBasicHeaderCreate($packet->chunkType, $packet->chunkStreamId);
         $baseHeader3 = $this->rtmpChunkBasicHeaderCreate(RtmpChunk::CHUNK_TYPE_3, $packet->chunkStreamId);

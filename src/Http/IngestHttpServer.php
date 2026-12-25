@@ -124,7 +124,7 @@ class IngestHttpServer extends HttpWMServer
             logger()->info('stream {path} created', ['path' => $path]);
 
             // HTTP-FLV 用响应通知推流端就绪；WS 连接无需 HTTP 响应。
-            $flvReadStream->on('on_publish_ready', function () use ($connection) {
+            $flvReadStream->on('on_publish_ready', function (...$args) use ($connection) {
                 if ($connection->protocol !== Websocket::class) {
                     $connection->send(new Response(200));
                 }

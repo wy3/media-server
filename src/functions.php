@@ -82,8 +82,8 @@ if (!function_exists('logger')) {
      */
     function logger(): Stream
     {
-        static $logger;
-        if (is_null($logger)) $logger = new Apix\Log\Logger\Stream();
+        static $logger = null;
+        if ($logger === null) $logger = new \Apix\Log\Logger\Stream();
         return $logger;
     }
 }

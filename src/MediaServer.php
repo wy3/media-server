@@ -447,7 +447,7 @@ class MediaServer
         }
 
         // 5s 统计窗口：bytes 码率 / 帧计数 / fps 探测，同一遍历里完成
-        self::$connectionTimers['dataStats'] = \Workerman\Timer::add(5, function () {
+        self::$connectionTimers['dataStats'] = \Workerman\Timer::add(5, function (...$args) {
             self::$fpsProbeTick = ((self::$fpsProbeTick ?? 0) + 1) % 2;
             $fpsTick = self::$fpsProbeTick === 0;
             foreach (self::$publishStream as $pub) {
@@ -467,7 +467,7 @@ class MediaServer
         });
 
         // 1s ping 扫描：只给「到期的」连接发 ping，触发次数 = 连接数/60 每秒，与旧实现总量一致
-        self::$connectionTimers['ping'] = \Workerman\Timer::add(1, function () {
+        self::$connectionTimers['ping'] = \Workerman\Timer::add(1, function (...$args) {
             foreach (self::$publishStream as $pub) {
                 if (!$pub instanceof RtmpStream) {
                     continue;
@@ -687,7 +687,7 @@ class MediaServer
 
         $stream->is_on_frame = false;
 
-        $stream->on('on_publish_ready', function () use ($path) {
+        $stream->on('on_publish_ready', function (...$args) use ($path) {
             foreach (self::getPlayStreams($path) as $playStream) {
                 if ($playStream->isPlayerIdling()) {
                     $playStream->startPlay();
@@ -700,7 +700,7 @@ class MediaServer
             $stream->is_on_frame = true;
         }
 
-        $stream->on('on_close', function () use ($path) {
+        $stream->on('on_close', function (...$args) use ($path) {
             foreach (self::getPlayStreams($path) as $playStream) {
                 $playStream->playClose();
             }
@@ -729,7 +729,7 @@ class MediaServer
         $objIndex = spl_object_id($playerStream);
         $path = $playerStream->getPlayPath();
 
-        $playerStream->on('on_close', function () use ($path, $objIndex) {
+        $playerStream->on('on_close', function (...$args) use ($path, $objIndex) {
             self::delPlayerStream($path, $objIndex);
         });
 

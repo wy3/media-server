@@ -42,7 +42,7 @@ final class IngestProcess
             $httpServer->listen();
 
             // 统计上报 + 流租约心跳：每 5s
-            \Workerman\Timer::add(5, function () {
+            \Workerman\Timer::add(5, function (...$args) {
                 $client = MediaServer::$registryClient;
                 $stats = MediaServer::getServerStats();
                 $paths = array_map(

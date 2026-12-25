@@ -61,12 +61,10 @@ class PlayHttpServer extends HttpWMServer
     {
         //check stream
         if (MediaServer::hasPublishStream($flvPath)) {
-            if ($request->connection->protocol === Websocket::class) {
-                $request->connection->websocketType = Websocket::BINARY_TYPE_ARRAYBUFFER;
-                $throughStream = new WMWsChunkStream($request->connection);
-            } else {
-                $throughStream = new WMHttpChunkStream($request->connection);
-            }
+            $wsStream = new WMWsChunkStream($request->connection);
+            $httpStream = new WMHttpChunkStream($request->connection);
+            /** @var WMChunkStreamInterface $throughStream */
+            $throughStream = $request->connection->protocol === Websocket::class ? $wsStream : $httpStream;
             $playerStream = new FlvPlayStream($throughStream, $flvPath);
 
             $disableAudio = $request->get('disableAudio', false);

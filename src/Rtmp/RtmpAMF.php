@@ -4,12 +4,6 @@ declare(strict_types=1);
 
 namespace MediaServer\Rtmp;
 
-require_once __DIR__ . '/../../packages/SabreAMF/OutputStream.php';
-require_once __DIR__ . '/../../packages/SabreAMF/InputStream.php';
-
-require_once __DIR__ . '/../../packages/SabreAMF/AMF0/Serializer.php';
-require_once __DIR__ . '/../../packages/SabreAMF/AMF0/Deserializer.php';
-
 class RtmpAMF
 {
 
@@ -54,20 +48,31 @@ class RtmpAMF
         $result = [
             'cmd' => null,
         ];
-        if ($cmd = @$deserializer->readAMFData()) {
-            $result['cmd'] = $cmd;
-            if (isset(self::RTMP_CMD_CODE[$cmd])) {
-                foreach (self::RTMP_CMD_CODE[$cmd] as $k) {
-                    if ($stream->isEnd()) {
-                        break;
+        try {
+            if ($cmd = @$deserializer->readAMFData()) {
+                if (!is_string($cmd)) {
+                    return ['cmd' => null];
+                }
+                $result['cmd'] = $cmd;
+                if (isset(self::RTMP_CMD_CODE[$cmd])) {
+                    foreach (self::RTMP_CMD_CODE[$cmd] as $k) {
+                        if ($stream->isEnd()) {
+                            break;
+                        }
+                        try {
+                            $result[$k] = $deserializer->readAMFData();
+                        } catch (\Exception $e) {
+                            break;
+                        }
                     }
-                    $result[$k] = $deserializer->readAMFData();
+                } else {
+                    logger()->warning('AMF Unknown command {cmd}', $result);
                 }
             } else {
-                logger()->warning('AMF Unknown command {cmd}', $result);
+                logger()->warning('AMF read data error');
             }
-        } else {
-            logger()->warning('AMF read data error');
+        } catch (\Exception $e) {
+            logger()->warning('AMF read data error: {err}', ['err' => $e->getMessage()]);
         }
 
         return $result;
@@ -82,20 +87,31 @@ class RtmpAMF
         $result = [
             'cmd' => null,
         ];
-        if ($cmd = @$deserializer->readAMFData()) {
-            $result['cmd'] = $cmd;
-            if (isset(self::RTMP_DATA_CODE[$cmd])) {
-                foreach (self::RTMP_DATA_CODE[$cmd] as $k) {
-                    if ($stream->isEnd()) {
-                        break;
+        try {
+            if ($cmd = @$deserializer->readAMFData()) {
+                if (!is_string($cmd)) {
+                    return ['cmd' => null];
+                }
+                $result['cmd'] = $cmd;
+                if (isset(self::RTMP_DATA_CODE[$cmd])) {
+                    foreach (self::RTMP_DATA_CODE[$cmd] as $k) {
+                        if ($stream->isEnd()) {
+                            break;
+                        }
+                        try {
+                            $result[$k] = $deserializer->readAMFData();
+                        } catch (\Exception $e) {
+                            break;
+                        }
                     }
-                    $result[$k] = $deserializer->readAMFData();
+                } else {
+                    logger()->warning('AMF Unknown command {cmd}', $result);
                 }
             } else {
-                logger()->warning('AMF Unknown command {cmd}', $result);
+                logger()->warning('AMF read data error');
             }
-        } else {
-            logger()->warning('AMF read data error');
+        } catch (\Exception $e) {
+            logger()->warning('AMF read data error: {err}', ['err' => $e->getMessage()]);
         }
         return $result;
     }

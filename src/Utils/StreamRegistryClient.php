@@ -263,7 +263,7 @@ class StreamRegistryClient
             $this->timerStarted = false;
             return;
         }
-        $event->repeat(0.5, function () {
+        $event->repeat(0.5, function (...$args) {
             $now = microtime(true);
             foreach ($this->pendingTimeout as $mid => $deadline) {
                 if ($now >= $deadline) {

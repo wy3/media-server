@@ -8,7 +8,7 @@ use MediaServer\Utils\BinaryStream;
 
 class AudioFrame extends BinaryStream implements MediaFrame
 {
-    public int $FRAME_TYPE = self::AUDIO_FRAME;
+    public int $FRAME_TYPE = MediaFrame::AUDIO_FRAME;
 
     const AUDIO_CODEC_NAME = [
         '',

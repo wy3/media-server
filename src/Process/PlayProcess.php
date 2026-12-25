@@ -64,7 +64,7 @@ final class PlayProcess
             $httpServer->reusePort = true;
             $httpServer->listen();
 
-            \Workerman\Timer::add(5, function () {
+            \Workerman\Timer::add(5, function (...$args) {
                 $client = MediaServer::$registryClient;
                 $stats = MediaServer::getServerStats();
                 $client->send('stats.report', [

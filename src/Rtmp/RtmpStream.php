@@ -256,7 +256,7 @@ class RtmpStream extends EventEmitter implements DuplexMediaStreamInterface
         $this->statsWindowTime = $now;
     }
 
-    public function onStreamData(): void
+    public function onStreamData(...$args): void
     {
         //若干秒后没有收到数据断开
         $b = microtime(true);
@@ -266,6 +266,7 @@ class RtmpStream extends EventEmitter implements DuplexMediaStreamInterface
         }
 
         if ($this->handshakeState === RtmpHandshake::RTMP_HANDSHAKE_C2) {
+            $this->onHandShake();
             $this->onChunkData();
 
             $this->inAckSize += $this->buffer->recvSize();

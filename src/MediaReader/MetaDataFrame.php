@@ -9,7 +9,7 @@ use MediaServer\Utils\BinaryStream;
 
 class MetaDataFrame extends BinaryStream implements MediaFrame
 {
-    public int $FRAME_TYPE = self::META_FRAME;
+    public int $FRAME_TYPE = MediaFrame::META_FRAME;
 
     public function __construct(string $data = "")
     {

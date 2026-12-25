@@ -90,7 +90,7 @@ final class RecordProcess
 
             $workerIdValue = $workerId > 0 ? (string)$workerId : (getmypid() . '-' . bin2hex(random_bytes(2)));
             $registered = false;
-            $doRegister = function () use ($client, $workerIdValue, &$registered, &$doRegister): void {
+            $doRegister = function (...$args) use ($client, $workerIdValue, &$registered, &$doRegister): void {
                 $client->request('record.register', ['workerId' => $workerIdValue, 'pid' => getmypid()], function (?array $reply) use (&$registered, $doRegister): void {
                     if ($reply !== null && ($reply['ok'] ?? false) === true) {
                         $registered = true;
@@ -102,7 +102,7 @@ final class RecordProcess
             };
             $doRegister();
 
-            Timer::add(2.0, function () use ($client, &$tasks, $workerIdValue, &$registered, $doRegister): void {
+            Timer::add(2.0, function (...$args) use ($client, &$tasks, $workerIdValue, &$registered, $doRegister): void {
                 if (!$registered) {
                     return;
                 }
@@ -170,7 +170,7 @@ final class RecordProcess
         MediaServer::setStreamShmLayout($path, $shm);
         $stub = new RecordPublisherStub($path);
         $recorder = new Mp4Recorder($stub);
-        $consumer->onFrame($path, function () {});
+        $consumer->onFrame($path, function (...$args) {});
         $startSeq = max(1, (int)($ev['startSeq'] ?? 1));
         $consumer->setStartSeq($path, $startSeq);
         $tasks[$taskId] = [

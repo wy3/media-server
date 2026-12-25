@@ -1,0 +1,35 @@
+name: media-server-aot
+mode: bin
+sapi: embed
+optimize: 2
+job: 4
+build-dir: /tmp/media-server-typephp-build
+output: dist/media-server
+
+sources:
+  - typephp/main.php
+  - src
+  - vendor/evenement/evenement/src
+  - vendor/workerman/workerman/src/Worker.php
+  - vendor/workerman/workerman/src/Protocols/Http.php
+  - vendor/workerman/workerman/src/Protocols/Http/Request.php
+
+ignore:
+  - src/functions.php
+
+embedded-files:
+  - vendor/autoload.php
+  - vendor/workerman
+  - vendor/evenement
+  - vendor/apix
+  - vendor/psr
+  - vendor/composer
+  - packages
+
+ext-deps:
+  - pcntl
+  - posix
+  - shmop
+  - pdo_sqlite
+  - ffi
+  - event

@@ -392,7 +392,7 @@ final class RemoteRelayPublisher extends EventEmitter implements PublishStreamIn
     /**
      * @return MediaFrame[]
      */
-    public function getGopCacheQueue(int $fromSeq = 0, ?int &$lastSentSeq = null): array
+    public function getGopCacheQueue(int $fromSeq = 0, ?int $lastSentSeq = null): array
     {
         $lastSentSeq = 0;
         return $this->gopCacheQueue;

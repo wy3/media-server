@@ -71,7 +71,7 @@ final class CoverProcess
 
             // 自带定时器：扫描共享内存目录，不依赖 control 下发
             $interval = max(5, ServerConfig::$coverRefreshInterval);
-            Timer::add($interval, static function () use ($shardId, $shardCount, $client): void {
+            Timer::add($interval, static function (...$args) use ($shardId, $shardCount, $client): void {
                 self::refreshAllFromDirectory($shardId, $shardCount, $client);
             });
         };
@@ -186,8 +186,8 @@ final class CoverProcess
                 $slot,
                 $slotsPerArena,
                 $slotSize,
-                isset($shm['frameSlots']) ? max(1, (int)$shm['frameSlots']) : 0,
-                isset($shm['gopBlocks']) ? max(1, (int)$shm['gopBlocks']) : 0
+                0,
+                0
             );
             // 一次读完整段头 364B：同时完成「归属校验 + 发布进度 + 编码类型判定」。
             // 若先 validate() 再 seqState() 会读两次（264B + 92B），
@@ -286,23 +286,23 @@ final class CoverProcess
 
         $frame = new VideoFrame($payload);
         if ($frame->isHEVC()) {
-            $packet = $frame->getHEVCPacket();
+            $hevcPacket = $frame->getHEVCPacket();
             if ($isSequence) {
-                return $packet->hevcPacketType === HEVCPacket::HEVC_PACKET_TYPE_SEQUENCE_START
-                    ? $packet->readPayload()
+                return $hevcPacket->hevcPacketType === HEVCPacket::HEVC_PACKET_TYPE_SEQUENCE_START
+                    ? $hevcPacket->readPayload()
                     : null;
             }
-            return $packet->isCodedFrame() ? $packet->readPayload() : null;
+            return $hevcPacket->isCodedFrame() ? $hevcPacket->readPayload() : null;
         }
 
-        $packet = $frame->getAVCPacket();
+        $avcPacket = $frame->getAVCPacket();
         if ($isSequence) {
-            return $packet->avcPacketType === AVCPacket::AVC_PACKET_TYPE_SEQUENCE_HEADER
-                ? $packet->stream->readRawRemaining()
+            return $avcPacket->avcPacketType === AVCPacket::AVC_PACKET_TYPE_SEQUENCE_HEADER
+                ? $avcPacket->stream->readRawRemaining()
                 : null;
         }
-        return $packet->avcPacketType === AVCPacket::AVC_PACKET_TYPE_NALU
-            ? $packet->stream->readRawRemaining()
+        return $avcPacket->avcPacketType === AVCPacket::AVC_PACKET_TYPE_NALU
+            ? $avcPacket->stream->readRawRemaining()
             : null;
     }
 

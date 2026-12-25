@@ -117,7 +117,7 @@ class PlaybackServer
 
         $conn = $request->connection;
         $state = ['i' => 0, 'fh' => null, 'file' => '', 'buf' => '', 'full' => false];
-        $sendChunks = function () use (&$state, $ranges, $conn): void {
+        $sendChunks = function (...$args) use (&$state, $ranges, $conn): void {
             while (!$state['full'] && $state['i'] < count($ranges)) {
                 if ($state['buf'] === '') {
                     $r = $ranges[$state['i']];
@@ -412,7 +412,7 @@ class PlaybackServer
         $n = count($parts);
         $state = ['i' => 0, 'ri' => 0, 'fh' => null, 'file' => null, 'buf' => ''];
 
-        $closeFh = function () use (&$state) {
+        $closeFh = function (...$args) use (&$state) {
             if (is_resource($state['fh'])) {
                 fclose($state['fh']);
             }
@@ -420,13 +420,13 @@ class PlaybackServer
             $state['buf'] = '';
         };
 
-        $finish = function () use ($connection, $closeFh) {
+        $finish = function (...$args) use ($connection, $closeFh) {
             $closeFh();
             $connection->onBufferFull = null;
             $connection->onBufferDrain = null;
         };
 
-        $do_write = function () use ($connection, $parts, $n, &$state, $closeFh, $finish) {
+        $do_write = function (...$args) use ($connection, $parts, $n, &$state, $closeFh, $finish) {
             while ($connection->bufferFull === false) {
                 if ($state['i'] >= $n) {
                     $finish();

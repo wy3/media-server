@@ -244,8 +244,9 @@
             }
             $arrId = $arrId >> 1;
 
+            $refIndex = count($this->storedObjects);
             $data = array();
-            $this->storedObjects[] &= $data;
+            $this->storedObjects[$refIndex] =& $data;
 
             $key = $this->readString();
 

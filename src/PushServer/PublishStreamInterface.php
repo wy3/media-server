@@ -66,7 +66,7 @@ interface PublishStreamInterface extends EventEmitterInterface
      * @param int|null $lastSentSeq 输出：本次实际发到的 seq
      * @return MediaFrame[]
      */
-    public function getGopCacheQueue(int $fromSeq = 0, ?int &$lastSentSeq = null): array;
+    public function getGopCacheQueue(int $fromSeq = 0, ?int $lastSentSeq = null): array;
 
     public function getPublishStreamInfo(): array;
 

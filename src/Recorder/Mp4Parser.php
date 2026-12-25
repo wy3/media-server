@@ -99,37 +99,36 @@ class Mp4Parser
     protected static function parseMoov(string $moov): array
     {
         $cfg = ['avcC' => '', 'hvcC' => '', 'codec' => 'h264', 'width' => 0, 'height' => 0, 'esds' => '', 'channels' => 0, 'samplerate' => 0];
-
-        self::walk($moov, 0, strlen($moov), function ($type, $start, $end) use (&$cfg, $moov) {
+        $cfgRef = $cfg;
+        self::walk($moov, 0, strlen($moov), function ($type, $start, $end) use (&$cfgRef, $moov) {
             if ($type !== 'trak') {
                 return;
             }
-            self::walk($moov, $start, $end, function ($t2, $s2, $e2) use (&$cfg, $moov) {
+            self::walk($moov, $start, $end, function ($t2, $s2, $e2) use (&$cfgRef, $moov) {
                 if ($t2 !== 'mdia') {
                     return;
                 }
-                self::walk($moov, $s2, $e2, function ($t3, $s3, $e3) use (&$cfg, $moov) {
+                self::walk($moov, $s2, $e2, function ($t3, $s3, $e3) use (&$cfgRef, $moov) {
                     if ($t3 !== 'minf') {
                         return;
                     }
-                    self::walk($moov, $s3, $e3, function ($t4, $s4, $e4) use (&$cfg, $moov) {
+                    self::walk($moov, $s3, $e3, function ($t4, $s4, $e4) use (&$cfgRef, $moov) {
                         if ($t4 !== 'stbl') {
                             return;
                         }
-                        self::walk($moov, $s4, $e4, function ($t5, $s5, $e5) use (&$cfg, $moov) {
+                        self::walk($moov, $s4, $e4, function ($t5, $s5, $e5) use (&$cfgRef, $moov) {
                             if ($t5 === 'stsd') {
-                                self::parseStsd(substr($moov, $s5, $e5 - $s5), $cfg);
+                                $cfgRef = self::parseStsd(substr($moov, $s5, $e5 - $s5), $cfgRef);
                             }
                         });
                     });
                 });
             });
         });
-
-        return $cfg;
+        return $cfgRef;
     }
 
-    protected static function parseStsd(string $stsd, array &$cfg): void
+    protected static function parseStsd(string $stsd, array $cfg): array
     {
         $payload = substr($stsd, 8); // 跳过 version/flags + entry_count
         $pos = 0;
@@ -171,6 +170,7 @@ class Mp4Parser
             }
             $pos += $size;
         }
+        return $cfg;
     }
 
     protected static function parseEsds(string $esds): string

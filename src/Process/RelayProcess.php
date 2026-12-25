@@ -74,9 +74,9 @@ final class RelayProcess
                 }
             }, 'relay');
 
-            $client->request('relay.register', ['pid' => getmypid()], function (): void {});
+            $client->request('relay.register', ['pid' => getmypid()], function (?array $reply = null): void {});
 
-            Timer::add(5.0, function () use ($client, $registry): void {
+            Timer::add(5.0, function (...$args) use ($client, $registry): void {
                 $registry->updateStats();
                 $stats = MediaServer::getServerStats();
                 $streams = MediaServer::listPushStream();

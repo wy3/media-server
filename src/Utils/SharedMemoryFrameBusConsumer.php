@@ -240,7 +240,7 @@ class SharedMemoryFrameBusConsumer
             return;
         }
 
-        $this->pollTimerId = Timer::delay(max(0.0, $delay), function () use ($generation): void {
+        $this->pollTimerId = Timer::delay(max(0.0, $delay), function (...$args) use ($generation): void {
             if ($generation !== $this->pollGeneration) {
                 return;
             }
@@ -250,7 +250,7 @@ class SharedMemoryFrameBusConsumer
             $this->checkAwaitTimeout();
 
             $this->armPoll($generation, $frames > 0 ? 0.0 : $this->idleInterval);
-        }, [], false);
+        }, []);
     }
 
     /**

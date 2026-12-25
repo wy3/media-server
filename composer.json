@@ -9,18 +9,33 @@
         }
     ],
     "require": {
-        "php": "^8.2",
+        "php": "^8.4",
         "ext-json": "*",
+        "ext-pdo_sqlite": "*",
+        "ext-shmop": "*",
+        "ext-posix": "*",
+        "ext-pcntl": "*",
+        "ext-sockets": "*",
+        "ext-tokenizer": "*",
+        "ext-ffi": "*",
+        "ext-event": "*",
         "evenement/evenement": "^3.0",
         "apix/log": "^1.2",
         "workerman/workerman": "^5.2"
+    },
+    "require-dev": {
+        "swoole/typephp": "^0.11.0"
     },
     "autoload": {
         "psr-4": { 
             "MediaServer\\": "src"
         },
         "files": [
-            "src/functions.php"
+            "src/functions.php",
+            "packages/SabreAMF/OutputStream.php",
+            "packages/SabreAMF/InputStream.php",
+            "packages/SabreAMF/AMF0/Serializer.php",
+            "packages/SabreAMF/AMF0/Deserializer.php"
         ]
     }
 }

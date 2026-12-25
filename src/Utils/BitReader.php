@@ -13,7 +13,7 @@ class BitReader
     public bool $isError = false;
 
 
-    public function __construct(string &$data)
+    public function __construct(string $data)
     {
         $this->data = $data;
     }

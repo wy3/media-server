@@ -9,7 +9,7 @@ use MediaServer\Utils\BinaryStream;
 
 class VideoFrame extends BinaryStream implements MediaFrame
 {
-    public int $FRAME_TYPE = self::VIDEO_FRAME;
+    public int $FRAME_TYPE = MediaFrame::VIDEO_FRAME;
 
     const VIDEO_CODEC_NAME = [
         '',

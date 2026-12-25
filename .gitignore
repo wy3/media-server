@@ -36,3 +36,13 @@ composer.lock
 workerman.log
 /runtime/
 *.pid
+
+# TypePHP AOT 构建产物
+/dist/media-server
+
+# demo/onnx-yolo 本地模型与产物
+/demo/onnx-yolo/models/
+/demo/onnx-yolo/native/
+/demo/onnx-yolo/output/
+/demo/onnx-yolo/samples/
+/demo/onnx-yolo/vendor/

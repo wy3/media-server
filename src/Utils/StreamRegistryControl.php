@@ -452,15 +452,13 @@ class StreamRegistryControl
                     $conn->send(json_encode(['mid' => $mid, 'ok' => false, 'reason' => 'not registered', 'op' => 'record.load']) . "\n");
                     break;
                 }
-                $worker = &self::$recordWorkers[$workerId];
-                $worker['state'] = (string)($msg['state'] ?? 'HEALTHY');
-                $worker['activeTasks'] = max(0, (int)($msg['activeTasks'] ?? 0));
-                $worker['backlogFrames'] = max(0, (int)($msg['backlogFrames'] ?? 0));
-                $worker['writeLatency'] = max(0, (int)($msg['writeLatencyMs'] ?? 0));
-                $worker['loopLagMs'] = max(0, (int)($msg['loopLagMs'] ?? 0));
-                $worker['lastReportAt'] = microtime(true);
-                $worker['connId'] = $connId;
-                unset($worker);
+                self::$recordWorkers[$workerId]['state'] = (string)($msg['state'] ?? 'HEALTHY');
+                self::$recordWorkers[$workerId]['activeTasks'] = max(0, (int)($msg['activeTasks'] ?? 0));
+                self::$recordWorkers[$workerId]['backlogFrames'] = max(0, (int)($msg['backlogFrames'] ?? 0));
+                self::$recordWorkers[$workerId]['writeLatency'] = max(0, (int)($msg['writeLatencyMs'] ?? 0));
+                self::$recordWorkers[$workerId]['loopLagMs'] = max(0, (int)($msg['loopLagMs'] ?? 0));
+                self::$recordWorkers[$workerId]['lastReportAt'] = microtime(true);
+                self::$recordWorkers[$workerId]['connId'] = $connId;
                 if ($mid > 0) {
                     $conn->send(json_encode(['mid' => $mid, 'ok' => true]) . "\n");
                 }
@@ -473,11 +471,9 @@ class StreamRegistryControl
             case 'record.revoke.ack':
                 $taskId = (string)($msg['taskId'] ?? '');
                 if (isset(self::$recordTasks[$taskId])) {
-                    $t = &self::$recordTasks[$taskId];
-                    $t['state'] = 'STOPPED';
-                    $t['stoppedAt'] = timestamp();
-                    $t['updatedAt'] = timestamp();
-                    unset($t);
+                    self::$recordTasks[$taskId]['state'] = 'STOPPED';
+                    self::$recordTasks[$taskId]['stoppedAt'] = timestamp();
+                    self::$recordTasks[$taskId]['updatedAt'] = timestamp();
                     self::$dirty = true;
                 }
                 break;
@@ -678,6 +674,7 @@ class StreamRegistryControl
 
             default:
                 $conn->send(json_encode(['mid' => $mid, 'ok' => false, 'reason' => "unknown op: $op", 'op' => $op]) . "\n");
+                break;
         }
     }
 
@@ -699,10 +696,8 @@ class StreamRegistryControl
         foreach (self::$recordTasks as $taskId => $task) {
             if ($task['path'] === $path && in_array($task['state'], ['CREATED', 'ASSIGNING', 'RUNNING', 'REASSIGNING'], true)) {
                 self::sendToRecordWorker($task['owner'], ['op' => 'notify.record.revoke', 'taskId' => $taskId, 'epoch' => $task['epoch'], 'reason' => 'REPUBLISH']);
-                $task = &self::$recordTasks[$taskId];
-                $task['state'] = 'STOPPED';
-                $task['stoppedAt'] = timestamp();
-                unset($task);
+                self::$recordTasks[$taskId]['state'] = 'STOPPED';
+                self::$recordTasks[$taskId]['stoppedAt'] = timestamp();
             }
         }
 
@@ -788,10 +783,8 @@ class StreamRegistryControl
                     'reason' => 'ADMIN_DISABLE',
                 ]);
             }
-            $task = &self::$recordTasks[$taskId];
-            $task['state'] = 'STOPPED';
-            $task['stoppedAt'] = timestamp();
-            unset($task);
+            self::$recordTasks[$taskId]['state'] = 'STOPPED';
+            self::$recordTasks[$taskId]['stoppedAt'] = timestamp();
             $stopped = true;
             self::$dirty = true;
         }
@@ -879,7 +872,7 @@ class StreamRegistryControl
         if (self::$coverTimerStarted) return;
         self::$coverTimerStarted = true;
         $interval = max(5, \MediaServer\ServerConfig::$coverRefreshInterval);
-        Timer::add($interval, function () use ($interval): void {
+        Timer::add($interval, function (...$args) use ($interval): void {
             $now = microtime(true);
             foreach (self::$coverRefreshSent as $path => $sentAt) {
                 if (($now - $sentAt) > $interval * 1.5) {
@@ -906,30 +899,26 @@ class StreamRegistryControl
             if (($task['state'] ?? '') !== 'REASSIGNING') {
                 logger()->warning('[record] no available worker for {taskId}', ['taskId' => $taskId]);
             }
-            $task = &self::$recordTasks[$taskId];
-            $task['state'] = 'REASSIGNING';
-            $task['owner'] = '';
-            $task['updatedAt'] = timestamp();
-            unset($task);
+            self::$recordTasks[$taskId]['state'] = 'REASSIGNING';
+            self::$recordTasks[$taskId]['owner'] = '';
+            self::$recordTasks[$taskId]['updatedAt'] = timestamp();
             self::$dirty = true;
             self::ensureRecordTimer();
             return;
         }
-        $task = &self::$recordTasks[$taskId];
-        $task['owner'] = $workerId;
-        $task['state'] = 'ASSIGNING';
-        $task['updatedAt'] = timestamp();
+        self::$recordTasks[$taskId]['owner'] = $workerId;
+        self::$recordTasks[$taskId]['state'] = 'ASSIGNING';
+        self::$recordTasks[$taskId]['updatedAt'] = timestamp();
         $event = [
             'op' => 'notify.record.assign',
             'taskId' => $taskId,
-            'path' => $task['path'],
-            'sessionId' => $task['sessionId'],
-            'epoch' => $task['epoch'],
-            'startSeq' => $task['startSeq'],
-            'shm' => $task['shm'],
+            'path' => self::$recordTasks[$taskId]['path'],
+            'sessionId' => self::$recordTasks[$taskId]['sessionId'],
+            'epoch' => self::$recordTasks[$taskId]['epoch'],
+            'startSeq' => self::$recordTasks[$taskId]['startSeq'],
+            'shm' => self::$recordTasks[$taskId]['shm'],
         ];
-        $epoch = $task['epoch'];
-        unset($task);
+        $epoch = self::$recordTasks[$taskId]['epoch'];
         self::$dirty = true;
         self::sendToRecordWorker($workerId, $event);
         logger()->info('[record] assign {taskId} to {worker} epoch={epoch}', ['taskId' => $taskId, 'worker' => $workerId, 'epoch' => $epoch]);
@@ -968,11 +957,9 @@ class StreamRegistryControl
         if ((int)($msg['epoch'] ?? 0) !== $task['epoch']) return;
 
         if (($msg['ok'] ?? false) === true) {
-            $task = &self::$recordTasks[$taskId];
-            $task['state'] = 'RUNNING';
-            $task['startSeq'] = max(1, (int)($msg['readySeq'] ?? $task['startSeq']));
-            $task['updatedAt'] = timestamp();
-            unset($task);
+            self::$recordTasks[$taskId]['state'] = 'RUNNING';
+            self::$recordTasks[$taskId]['startSeq'] = max(1, (int)($msg['readySeq'] ?? self::$recordTasks[$taskId]['startSeq']));
+            self::$recordTasks[$taskId]['updatedAt'] = timestamp();
             unset(self::$assignRejects[$taskId]);
             self::$dirty = true;
             return;
@@ -987,18 +974,14 @@ class StreamRegistryControl
             logger()->error('[record] task {taskId} assign rejected ({reason}), mark FAILED', [
                 'taskId' => $taskId, 'reason' => $reason !== '' ? $reason : 'rejected',
             ]);
-            $task = &self::$recordTasks[$taskId];
-            $task['state'] = 'FAILED';
-            $task['updatedAt'] = timestamp();
-            unset($task);
+            self::$recordTasks[$taskId]['state'] = 'FAILED';
+            self::$recordTasks[$taskId]['updatedAt'] = timestamp();
             unset(self::$assignRejects[$taskId]);
             self::$dirty = true;
             return;
         }
-        $task = &self::$recordTasks[$taskId];
-        $task['state'] = 'REASSIGNING';
-        $task['updatedAt'] = timestamp();
-        unset($task);
+        self::$recordTasks[$taskId]['state'] = 'REASSIGNING';
+        self::$recordTasks[$taskId]['updatedAt'] = timestamp();
         self::$dirty = true;
         self::assignTask($taskId);
     }
@@ -1017,12 +1000,10 @@ class StreamRegistryControl
         if ($oldWorker !== '') {
             self::sendToRecordWorker($oldWorker, ['op' => 'notify.record.revoke', 'taskId' => $taskId, 'epoch' => $task['epoch'], 'reason' => 'REASSIGN']);
         }
-        $task = &self::$recordTasks[$taskId];
-        $task['epoch']++;
-        $task['state'] = 'REASSIGNING';
-        $task['updatedAt'] = timestamp();
+        self::$recordTasks[$taskId]['epoch']++;
+        self::$recordTasks[$taskId]['state'] = 'REASSIGNING';
+        self::$recordTasks[$taskId]['updatedAt'] = timestamp();
         unset(self::$assignRejects[$taskId]);
-        unset($task);
         self::$dirty = true;
         self::assignTask($taskId);
     }
@@ -1052,7 +1033,7 @@ class StreamRegistryControl
     {
         if (self::$recordTimerStarted) return;
         self::$recordTimerStarted = true;
-        Timer::add(2.0, function (): void {
+        Timer::add(2.0, function (...$args): void {
             $now = microtime(true);
             foreach (self::$recordWorkers as $workerId => $w) {
                 $workerId = (string)$workerId;
@@ -1143,10 +1124,8 @@ class StreamRegistryControl
             if ($task['owner'] !== '') {
                 self::sendToRecordWorker($task['owner'], ['op' => 'notify.record.revoke', 'taskId' => $taskId, 'epoch' => $task['epoch'], 'reason' => 'UNPUBLISH']);
             }
-            $task = &self::$recordTasks[$taskId];
-            $task['state'] = 'STOPPED';
-            $task['stoppedAt'] = timestamp();
-            unset($task);
+            self::$recordTasks[$taskId]['state'] = 'STOPPED';
+            self::$recordTasks[$taskId]['stoppedAt'] = timestamp();
             self::$dirty = true;
         }
     }
@@ -1226,7 +1205,7 @@ class StreamRegistryControl
         if (!self::$persistenceEnabled) return;
         if (self::$flushTimerStarted) return;
         self::$flushTimerStarted = true;
-        Timer::add(1.0, function () {
+        Timer::add(1.0, function (...$args) {
             if (!self::$dirty) return;
             self::$dirty = false;
             try {

@@ -174,7 +174,7 @@ final class RtspClient extends EventEmitter
         $conn->onError = function (AsyncTcpConnection $conn, int $code, string $msg): void {
             $this->fail('connect error ' . $code . ': ' . $msg);
         };
-        $conn->onClose = function () use ($conn): void {
+        $conn->onClose = function (?AsyncTcpConnection $closedConn = null) use ($conn): void {
             if (!$this->stopped && $this->conn === $conn) {
                 // 服务端断开会话（如长时间运行后 RTSP session 超时）：
                 // 必须走 fail 触发上层重连，否则连接静默死亡、码率归 0。
@@ -648,10 +648,9 @@ final class RtspClient extends EventEmitter
         // 因此必须按当前请求实时计算，不能复用上一个请求的认证头。
         if ($this->credentials !== '' && !isset($headers['Authorization'])) {
             if ($this->authScheme === 'digest' && $this->digestChallenge !== null) {
-                $digest = $this->digestChallenge;
-                $headers['Authorization'] = self::digestAuthorization(
-                    $method, $uri, $this->credentials, $digest['realm'], $digest['nonce']
-                );
+                $challenge = $this->digestChallenge;
+                $headers['Authorization'] = self::digestAuthorization($method, $uri, $challenge);
+                $this->digestChallenge['nc'] = $challenge['nc'];
             } elseif ($this->authScheme === 'basic') {
                 $headers['Authorization'] = 'Basic ' . base64_encode($this->credentials);
             }

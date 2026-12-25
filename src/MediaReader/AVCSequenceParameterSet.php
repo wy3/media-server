@@ -208,6 +208,7 @@ class AVCSequenceParameterSet extends BitReader
                     /* offset for ref frame */
                     $this->expGolombUe();
                 }
+                break;
         }
 
 

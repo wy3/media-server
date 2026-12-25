@@ -84,7 +84,8 @@
         public function readObject() {
 
             $object = array();
-            $this->refList[] =& $object;
+            $refIndex = count($this->refList);
+            $this->refList[$refIndex] =& $object;
             while (true) {
                 $key = $this->readString();
                 $vartype = $this->stream->readByte();
@@ -125,7 +126,8 @@
 
             $length = $this->stream->readLong();
             $arr = array();
-            $this->refList[]&=$arr;
+            $refIndex = count($this->refList);
+            $this->refList[$refIndex] =& $arr;
             while($length--) $arr[] = $this->readAMFData();
             return $arr;
 

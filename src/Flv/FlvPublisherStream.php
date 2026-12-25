@@ -212,6 +212,7 @@ class FlvPublisherStream extends EventEmitter implements PublishStreamInterface
                 } else {
                     break;
                 }
+                break;
             default:
                 //进入tag flv 处理流程
                 $this->flvTagHandler();
@@ -242,6 +243,7 @@ class FlvPublisherStream extends EventEmitter implements PublishStreamInterface
                 } else {
                     break;
                 }
+                break;
             case self::FLV_STATE_TAG_DATA:
                 $curTag = $this->currentTag;
                 if ($this->buffer->has($curTag->dataSize)) {
@@ -256,6 +258,7 @@ class FlvPublisherStream extends EventEmitter implements PublishStreamInterface
                 } else {
                     break;
                 }
+                break;
             default:
                 //跑一下看看剩余的数据够不够
                 $this->flvTagHandler();
@@ -387,11 +390,11 @@ class FlvPublisherStream extends EventEmitter implements PublishStreamInterface
                     if ($aacPack->aacPacketType === AACPacket::AAC_PACKET_TYPE_SEQUENCE_HEADER) {
                         $this->isAACSequence = true;
                         $this->aacSequenceHeaderFrame = $audioFrame;
-                        $set = $aacPack->getAACSequenceParameterSet();
-                        $this->audioProfileName = $set->getAACProfileName();
-                        $this->audioSamplerate = $set->sampleRate;
+                        $aacSet = $aacPack->getAACSequenceParameterSet();
+                        $this->audioProfileName = $aacSet->getAACProfileName();
+                        $this->audioSamplerate = $aacSet->sampleRate;
                         // channels 可能为 null，回退默认单声道
-                        $this->audioChannels = $set->channels ?? 1;
+                        $this->audioChannels = $aacSet->channels ?? 1;
                         //logger()->info("publisher {path} recv acc sequence.", ['path' => $this->pathIndex]);
                     }
 
@@ -508,7 +511,7 @@ class FlvPublisherStream extends EventEmitter implements PublishStreamInterface
     {
         return $this->hasVideo;
     }
-    public function getGopCacheQueue(int $fromSeq = 0, ?int &$lastSentSeq = null): array
+    public function getGopCacheQueue(int $fromSeq = 0, ?int $lastSentSeq = null): array
     {
         // 单进程 publisher 的 GOP 队列按帧保存、不带 seq 索引，
         // 每次都返回完整队列，因此进度恒为 0（下次仍从队首开始）。

@@ -164,20 +164,20 @@ class SharedMemoryFrameBusPublisher implements FrameBusInterface
         }
         if ($frame instanceof VideoFrame) {
             if ($frame->isHEVC()) {
-                $p = $frame->getHEVCPacket();
-                if ($p->hevcPacketType === \MediaServer\MediaReader\HEVCPacket::HEVC_PACKET_TYPE_SEQUENCE_START) {
+                $hevcPacket = $frame->getHEVCPacket();
+                if ($hevcPacket->hevcPacketType === \MediaServer\MediaReader\HEVCPacket::HEVC_PACKET_TYPE_SEQUENCE_START) {
                     return 4;   // hevc sequence
                 }
             } elseif ($frame->codecId === VideoFrame::VIDEO_CODEC_ID_AVC) {
-                $p = $frame->getAVCPacket();
-                if ($p->avcPacketType === \MediaServer\MediaReader\AVCPacket::AVC_PACKET_TYPE_SEQUENCE_HEADER) {
+                $avcPacket = $frame->getAVCPacket();
+                if ($avcPacket->avcPacketType === \MediaServer\MediaReader\AVCPacket::AVC_PACKET_TYPE_SEQUENCE_HEADER) {
                     return 2;   // avc sequence
                 }
             }
         }
         if ($frame instanceof AudioFrame) {
-            $p = $frame->getAACPacket();
-            if ($p->aacPacketType === \MediaServer\MediaReader\AACPacket::AAC_PACKET_TYPE_SEQUENCE_HEADER) {
+            $aacPacket = $frame->getAACPacket();
+            if ($aacPacket->aacPacketType === \MediaServer\MediaReader\AACPacket::AAC_PACKET_TYPE_SEQUENCE_HEADER) {
                 return 3;   // aac sequence
             }
         }

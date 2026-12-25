@@ -122,7 +122,7 @@ final class ShmPublishStream implements PublishStreamInterface
      * @param int|null $lastSentSeq 输出：本次实际发到的 seq（无帧时为 $start-1）
      * @return array<int, MediaFrame>
      */
-    public function getGopCacheQueue(int $fromSeq = 0, ?int &$lastSentSeq = null): array
+    public function getGopCacheQueue(int $fromSeq = 0, ?int $lastSentSeq = null): array
     {
         $h = $this->seg->seqState();
         $keySeq = $h['lastKeySeq'];

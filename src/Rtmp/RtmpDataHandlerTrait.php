@@ -41,6 +41,7 @@ trait RtmpDataHandlerTrait
                 $this->emit('on_frame', [$metaDataFrame, $this]);
 
             //播放类群发onMetaData
+                break;
         }
     }
 }
