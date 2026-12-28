@@ -130,24 +130,32 @@ class BinaryStream
 
     public function readTinyInt(): int
     {
-        return ord($this->readByte());
+        $pos = $this->_index;
+        $this->_index = $pos + 1;
+        return ord($this->_data[$pos]);
     }
 
     public function readInt16(): int
     {
-        return ($this->readTinyInt() << 8) + $this->readTinyInt();
+        $pos = $this->_index;
+        $this->_index = $pos + 2;
+        return (ord($this->_data[$pos]) << 8) | ord($this->_data[$pos + 1]);
     }
 
     public function readInt16LE(): int
     {
-        return $this->readTinyInt() + ($this->readTinyInt() << 8);
+        $pos = $this->_index;
+        $this->_index = $pos + 2;
+        return ord($this->_data[$pos]) | (ord($this->_data[$pos + 1]) << 8);
     }
 
     public function readInt24(): int
     {
-        $m = unpack("N", "\x00" . substr($this->_data, $this->_index, 3));
-        $this->_index += 3;
-        return $m[1];
+        $pos = $this->_index;
+        $this->_index = $pos + 3;
+        return (ord($this->_data[$pos]) << 16)
+            | (ord($this->_data[$pos + 1]) << 8)
+            | ord($this->_data[$pos + 2]);
     }
 
     public function readInt32(): int
