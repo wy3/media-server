@@ -312,10 +312,10 @@ HEVC 解码器 ID = 173，序列头用 `hvcC`（含 VPS/SPS/PPS）。hvcC 构造
 | 项 | 说明 |
 |---|---|
 | 段 key | `crc32('msfr:directory')` |
-| 段大小 | 64B 段头 + 256 条目 × 320B |
-| 条目字段 | state / arena / slot / frameSlots / gopBlocks / slotsPerArena / pid / updatedAt / slotSize / path[256] |
+| 段大小 | 64B 段头 + `capacity` 条目 × 320B；`capacity` 默认 8192（`MP_SHM_DIRECTORY_CAPACITY`） |
+| 条目字段 | state（0 空闲 / 1 有效 / 2 墓碑） / arena / slot / frameSlots / gopBlocks / slotsPerArena / pid / updatedAt / slotSize / path[256] |
 | 写入顺序 | 先置 state=0 → 一次写完整字段区 → 再置 state=1（读者只接受 state=1） |
-| 生命周期 | 生产者建 slot 时登记，`notifyStreamEnd` 时注销；崩溃残留靠 pid 存活检查过滤 |
+| 生命周期 | 生产者建 slot 时登记，`notifyStreamEnd` 时注销（写墓碑 state=2）；崩溃残留靠 pid 存活检查过滤 |
 
 生产者（ingest）在 `SharedMemoryFrameBusPublisher` 创建 slot 后登记；消费者（cover）扫描目录自发现。
 

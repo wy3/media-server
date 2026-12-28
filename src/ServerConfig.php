@@ -71,6 +71,13 @@ final class ServerConfig
     public static int $shmDataKb = 8192;
     /** 共享内存 key 前缀（MP_SHM_KEY_PREFIX，空=默认）。用于隔离不同实例的 shm 命名空间 */
     public static string $shmKeyPrefix = '';
+    /**
+     * 共享内存流目录容量（条目数，MP_SHM_DIRECTORY_CAPACITY，默认 8192）。
+     *
+     * 每路并发流占 1 条（320B），6400 路需 ≥6400；默认 8192 对应约 2.5MB 段。
+     * 创建目录段的进程（control）按此值建段并写入段头，其它进程以段头为准。
+     */
+    public static int $shmDirectoryCapacity = 8192;
 
     /**
      * 用环境变量覆盖配置（压测 / 容器场景）。
@@ -104,6 +111,7 @@ final class ServerConfig
             'MP_SHM_FRAMESLOTS' => &self::$shmFrameSlots,
             'MP_SHM_DATAKB' => &self::$shmDataKb,
             'MP_SHM_KEY_PREFIX' => &self::$shmKeyPrefix,
+            'MP_SHM_DIRECTORY_CAPACITY' => &self::$shmDirectoryCapacity,
             'MP_INGEST_COUNT' => &self::$ingestCount,
             'MP_PLAY_COUNT' => &self::$playCount,
             'MP_RECORD_COUNT' => &self::$recordCount,

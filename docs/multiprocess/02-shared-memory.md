@@ -363,6 +363,7 @@ PHP 用户态循环，而**不是组播机制本身**。且丢包率与发送速
 
 | 脚本 | 验证内容 |
 |---|---|
+| `verify_shm_directory.php` | 流目录容量/墓碑探测链/满容量保护/旧段重建 |
 | `verify_shmop_basic.php` | shmop 创建/写入/读取/key 稳定性/清理 |
 | `verify_shmop_cross_process.php` | 父子进程双向读写 |
 | `verify_framebus_fanout.php` | 环形缓冲单写多读（2000 帧 × 2 读者，0 损坏） |
