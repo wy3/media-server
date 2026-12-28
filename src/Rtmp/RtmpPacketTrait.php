@@ -72,7 +72,8 @@ trait RtmpPacketTrait
             $state = RtmpPacket::PACKET_STATE_PAYLOAD;
         }
         if ($state === RtmpPacket::PACKET_STATE_PAYLOAD) {
-            $size = min($this->inChunkSize, $p->length - $p->bytesRead);
+            $remain = $p->length - $p->bytesRead;
+            $size = $remain < $this->inChunkSize ? $remain : $this->inChunkSize;
             if ($size > 0) {
                 if ($stream->has($size)) {
                     $p->payload .= $stream->readRaw($size);
