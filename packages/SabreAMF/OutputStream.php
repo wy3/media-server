@@ -10,6 +10,10 @@
      * @copyright Copyright (C) 2006-2009 Rooftop Solutions. All rights reserved.
      * @author Evert Pot (http://www.rooftopsolutions.nl/) 
      * @licence http://www.freebsd.org/copyright/license.html  BSD License (4 Clause) 
+ *
+ * Modified for MediaServer TypePHP AOT compatibility (2026-12):
+ *   - removed top-level require_once statements
+ *   - added type declarations / AOT-compatible reference semantics
      */
     class SabreAMF_OutputStream {
 
@@ -18,7 +22,7 @@
          * 
          * @var string
          */
-        private $rawData = '';
+        private string $rawData = '';
 
         /**
          * writeBuffer 
@@ -26,7 +30,7 @@
          * @param string $str 
          * @return void
          */
-        public function writeBuffer($str) {
+        public function writeBuffer(string $str): void {
             $this->rawData.=$str;
         }
 
@@ -36,9 +40,9 @@
          * @param int $byte 
          * @return void
          */
-        public function writeByte($byte) {
+        public function writeByte(int|bool $byte): void {
 
-            $this->rawData.=pack('c',$byte);
+            $this->rawData.=pack('c', $byte === true ? 1 : ($byte === false ? 0 : $byte));
 
         }
 
@@ -48,7 +52,7 @@
          * @param int $int 
          * @return void
          */
-        public function writeInt($int) {
+        public function writeInt(int $int): void {
 
             $this->rawData.=pack('n',$int);
 
@@ -60,13 +64,9 @@
          * @param float $double 
          * @return void
          */
-        public function writeDouble($double) {
+        public function writeDouble(float $double): void {
 
-            $bin = pack("d",$double);
-            $testEndian = unpack("C*",pack("S*",256));
-            $bigEndian = !$testEndian[1]==1;
-            if ($bigEndian) $bin = strrev($bin);
-            $this->rawData.=$bin;
+            $this->rawData.=pack("E",$double);
 
         }
 
@@ -76,7 +76,7 @@
          * @param int $long 
          * @return void
          */
-        public function writeLong($long) {
+        public function writeLong(int $long): void {
 
             $this->rawData.=pack("N",$long);
 
@@ -88,7 +88,7 @@
          * 
          * @return string 
          */
-        public function getRawData() {
+        public function getRawData(): string {
 
             return $this->rawData;
 

@@ -1,11 +1,9 @@
 <?php
 
-    require_once dirname(__FILE__) . '/../AMF0/Const.php';
-    require_once dirname(__FILE__) . '/../Const.php';
-    require_once dirname(__FILE__) . '/../Deserializer.php';
-    require_once dirname(__FILE__) . '/../AMF3/Deserializer.php';
-    require_once dirname(__FILE__) . '/../AMF3/Wrapper.php';
-    require_once dirname(__FILE__) . '/../TypedObject.php';
+
+
+
+
 
     /**
      * SabreAMF_AMF0_Deserializer
@@ -16,6 +14,10 @@
      * @copyright Copyright (C) 2006-2009 Rooftop Solutions. All rights reserved.
      * @author Evert Pot (http://www.rooftopsolutions.nl/)
      * @licence http://www.freebsd.org/copyright/license.html  BSD License (4 Clause)
+ *
+ * Modified for MediaServer TypePHP AOT compatibility (2026-12):
+ *   - removed top-level require_once statements
+ *   - added type declarations / AOT-compatible reference semantics
      * @uses SabreAMF_Const
      * @uses SabreAMF_AMF0_Const
      * @uses SabreAMF_AMF3_Deserializer
@@ -29,14 +31,14 @@
          *
          * @var array
          */
-        private $refList = array();
+        private array $refList = array();
 
         /**
          * amf3Deserializer
          *
          * @var SabreAMF_AMF3_Deserializer
          */
-        private $amf3Deserializer = null;
+        private ?SabreAMF_AMF3_Deserializer $amf3Deserializer = null;
 
         /**
          * readAMFData
@@ -45,7 +47,7 @@
          * @param bool $newscope
          * @return mixed
          */
-        public function readAMFData($settype = null,$newscope = false) {
+        public function readAMFData($settype = null, bool $newscope = false) {
 
            if ($newscope) $this->refList = array();
 
@@ -81,11 +83,11 @@
          *
          * @return object
          */
-        public function readObject() {
+        public function readObject(): array {
 
             $object = array();
             $refIndex = count($this->refList);
-            $this->refList[$refIndex] =& $object;
+            $this->refList[$refIndex] = $object;
             while (true) {
                 $key = $this->readString();
                 $vartype = $this->stream->readByte();
@@ -111,7 +113,6 @@
                 return $this->refList[$refId];
             } else {
                 throw new Exception('Invalid reference offset: ' . $refId);
-                return false;
             }
 
         }
@@ -122,12 +123,12 @@
          *
          * @return array
          */
-        public function readArray() {
+        public function readArray(): array {
 
             $length = $this->stream->readLong();
             $arr = array();
             $refIndex = count($this->refList);
-            $this->refList[$refIndex] =& $arr;
+            $this->refList[$refIndex] = $arr;
             while($length--) $arr[] = $this->readAMFData();
             return $arr;
 
@@ -138,7 +139,7 @@
          *
          * @return array
          */
-        public function readMixedArray() {
+        public function readMixedArray(): array {
 
             $highestIndex = $this->stream->readLong();
             return $this->readObject();
@@ -150,7 +151,7 @@
          *
          * @return string
          */
-        public function readString() {
+        public function readString(): string {
 
             $strLen = $this->stream->readInt();
             return $this->stream->readBuffer($strLen);
@@ -162,7 +163,7 @@
          *
          * @return string
          */
-        public function readLongString() {
+        public function readLongString(): string {
 
             $strLen = $this->stream->readLong();
             return $this->stream->readBuffer($strLen);
@@ -175,7 +176,7 @@
          *
          * @return int
          */
-        public function readDate() {
+        public function readDate(): DateTime {
 
             // Unix timestamp in seconds. We strip the millisecond part
             $timestamp = floor($this->stream->readDouble() / 1000);
@@ -208,7 +209,7 @@
             } else {
                 $rObject = new SabreAMF_TypedObject($classname,null);
             }
-            $this->refList[] =& $rObject;
+            $this->refList[] = $rObject;
 
             $props = array();
             while (true) {

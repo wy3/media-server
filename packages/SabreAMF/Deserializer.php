@@ -8,10 +8,11 @@
      * @copyright Copyright (C) 2006-2009 Rooftop Solutions. All rights reserved.
      * @author Evert Pot (http://www.rooftopsolutions.nl/)
      * @licence http://www.freebsd.org/copyright/license.html  BSD License (4 Clause)
+ *
+ * Modified for MediaServer TypePHP AOT compatibility (2026-12):
+ *   - removed top-level require_once statements
+ *   - added type declarations / AOT-compatible reference semantics
      */
-
-    require_once dirname(__FILE__) . '/ClassMapper.php';
-    require_once dirname(__FILE__) . '/InputStream.php';
 
 
     /**
@@ -26,7 +27,7 @@
          *
          * @var SabreAMF_InputStream
          */
-        protected $stream;
+        protected SabreAMF_InputStream $stream;
 
         /**
          * __construct
@@ -57,7 +58,7 @@
          * @param string $remoteClass
          * @return mixed
          */
-        protected function getLocalClassName($remoteClass) {
+        protected function getLocalClassName(string $remoteClass) {
 
             return SabreAMF_ClassMapper::getLocalClass($remoteClass);
 

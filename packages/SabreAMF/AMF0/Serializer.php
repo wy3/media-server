@@ -1,11 +1,9 @@
 <?php
 
-    require_once dirname(__FILE__) . '/../AMF3/Const.php';
-    require_once dirname(__FILE__) . '/../Const.php';
-    require_once dirname(__FILE__) . '/../Serializer.php';
-    require_once dirname(__FILE__) . '/../AMF3/Serializer.php';
-    require_once dirname(__FILE__) . '/../AMF3/Wrapper.php';
-    require_once dirname(__FILE__) . '/../ITypedObject.php';
+
+
+
+
 
     /**
      * SabreAMF_AMF0_Serializer
@@ -16,6 +14,10 @@
      * @copyright Copyright (C) 2006-2009 Rooftop Solutions. All rights reserved.
      * @author Evert Pot (http://www.rooftopsolutions.nl/)
      * @licence http://www.freebsd.org/copyright/license.html  BSD License (4 Clause)
+ *
+ * Modified for MediaServer TypePHP AOT compatibility (2026-12):
+ *   - removed top-level require_once statements
+ *   - added type declarations / AOT-compatible reference semantics
      * @uses SabreAMF_Const
      * @uses SabreAMF_AMF0_Const
      * @uses SabreAMF_AMF3_Serializer
@@ -35,25 +37,25 @@
 
            //If theres no type forced we'll try detecting it
            if (is_null($forcetype)) {
-                $type=false;
+                $type = -1;
 
                 // NULL type
-                if (!$type && is_null($data))    $type = SabreAMF_AMF0_Const::DT_NULL;
+                if ($type === -1 && is_null($data))    $type = SabreAMF_AMF0_Const::DT_NULL;
 
                 // Boolean
-                if (!$type && is_bool($data))    $type = SabreAMF_AMF0_Const::DT_BOOL;
+                if ($type === -1 && is_bool($data))    $type = SabreAMF_AMF0_Const::DT_BOOL;
 
                 // Number
-                if (!$type && (is_int($data) || is_float($data))) $type = SabreAMF_AMF0_Const::DT_NUMBER;
+                if ($type === -1 && (is_int($data) || is_float($data))) $type = SabreAMF_AMF0_Const::DT_NUMBER;
 
                 // String (a long one)
-                if (!$type && is_string($data) && strlen($data)>65536) $type = SabreAMF_AMF0_Const::DT_LONGSTRING;
+                if ($type === -1 && is_string($data) && strlen($data)>65536) $type = SabreAMF_AMF0_Const::DT_LONGSTRING;
 
                 // Normal string
-                if (!$type && is_string($data))  $type = SabreAMF_AMF0_Const::DT_STRING;
+                if ($type === -1 && is_string($data))  $type = SabreAMF_AMF0_Const::DT_STRING;
 
                 // Checking if its an array
-                if (!$type && is_array($data))   {
+                if ($type === -1 && is_array($data))   {
 
                     //if is assoc array set it to object
                     if(is_assoc($data)){
@@ -64,7 +66,7 @@
                     // Looping through the array to see if there are any
                     // non-numeric keys
                     foreach(array_keys($data) as $key) {
-                        if (!is_numeric($key)) {
+                        if (  !is_numeric($key)) {
                             // There's a non-numeric key.. we'll make it a mixed
                             // array
                             $type = SabreAMF_AMF0_Const::DT_MIXEDARRAY;
@@ -73,12 +75,12 @@
                     }
 
                     // Pure array
-                    if (!$type) $type = SabreAMF_AMF0_Const::DT_ARRAY;
+                    if ($type === -1) $type = SabreAMF_AMF0_Const::DT_ARRAY;
                 }
 
                 checkObj:
                 // Its an object
-                if (!$type && is_object($data)) {
+                if ($type === -1 && is_object($data)) {
 
                     // If its an AMF3 wrapper.. we treat it as such
                     if ($data instanceof SabreAMF_AMF3_Wrapper) $type = SabreAMF_AMF0_Const::DT_AMF3;
@@ -96,7 +98,7 @@
                 }
 
                 // If everything failed, throw an exception
-                if ($type===false) {
+                if ($type === -1) {
                     throw new Exception('Unhandled data-type: ' . gettype($data));
                     return null;
                 }
@@ -149,7 +151,7 @@
          */
         public function writeArray($data) {
 
-            if (!count($data)) {
+            if (  !count($data)) {
                 $this->stream->writeLong(0);
             } else {
                 end($data);

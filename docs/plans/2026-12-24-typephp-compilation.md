@@ -89,18 +89,19 @@ TypePHP（`swoole/typephp`）是把 PHP 降级为 C++17 再编译为原生机器
 
 ### 步骤 3：构建配置与脚本
 
-`build/typephp/project.yml` 设计要点：
+`project.yml` 设计要点：
 
 ```yaml
 mode: bin
 sapi: embed
 sources:
-  - ../../build/typephp/main.php
-  - ../../src
+  - typephp/main.php
+  - src
+  - packages/SabreAMF
 ignore:
-  - ../../src/functions.php
+  - src/functions.php
 embedded-files:
-  - ../../vendor
+  - vendor
 ext-deps:
   - pcntl
   - posix
@@ -108,10 +109,12 @@ ext-deps:
   - pdo_sqlite
   - ffi
   - event
-build-dir: build
-output: output/media-server
+build-dir: /tmp/media-server-typephp-build
+output: dist/media-server
 optimize: 2
 ```
+
+`packages/SabreAMF` 为随项目携带的精简第三方组件，仅保留 MediaServer AMF0/AMF3 编解码依赖的文件；已去除顶层 `require_once`、补充类型声明并适配 TypePHP AOT，版权与许可声明见 `THIRD_PARTY_NOTICES.md`。它与 `src` 一同进入 `sources` 编译为原生代码，不再作为 opcode 嵌入文件。
 
 `scripts/build-typephp.sh` 流程：检查 WSL/Linux、PHP 8.4+、OPcache、C++17 工具链、CMake 3.24+ → 确认 `vendor/bin/tpc.php` 存在 → 执行 `--dry` 校验 → 执行正式构建 → 输出产物路径与运行时依赖清单。
 
@@ -128,9 +131,9 @@ optimize: 2
 ### 构建数据流
 
 ```text
-build/typephp/main.php + src/*.php（标准 PHP 语法）
+build/typephp/main.php + src/*.php + packages/SabreAMF/*.php（标准 PHP 语法）
   + .stub.php（如探针需要声明外部 Zend ABI）
-  + vendor/（第三方依赖，不参与 AOT）
+  + vendor/（其余第三方依赖，不参与 AOT）
         │
         ▼
 tpc.php：解析、校验、收集全部声明

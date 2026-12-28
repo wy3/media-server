@@ -1,7 +1,5 @@
 <?php
 
-    require_once dirname(__FILE__) . '/ITypedObject.php';
-
     /**
      * SabreAMF_TypedObject 
      * 
@@ -10,6 +8,10 @@
      * @copyright Copyright (C) 2006-2009 Rooftop Solutions. All rights reserved.
      * @author Evert Pot (http://www.rooftopsolutions.nl/) 
      * @licence http://www.freebsd.org/copyright/license.html  BSD License (4 Clause) 
+ *
+ * Modified for MediaServer TypePHP AOT compatibility (2026-12):
+ *   - removed top-level require_once statements
+ *   - added type declarations / AOT-compatible reference semantics
      * @uses SabreAMF_ITypedObject
      */
     class SabreAMF_TypedObject implements SabreAMF_ITypedObject {

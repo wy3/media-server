@@ -1,5 +1,25 @@
 # TypePHP 编译支持进度日志
 
+## 2026-12-25 · SabreAMF 精简与类型声明（已完成）
+
+- **阶段**：已完成（待用户检查并提交）
+- **做了什么**：
+  - 删除 `packages/SabreAMF` 中未被 MediaServer 引用的 15 个文件，保留 17 个核心业务文件及 `LICENCE`、`README`、`ChangeLog`。
+  - 为保留文件补充属性/参数/返回类型声明，移除顶层 `require_once`，将按引用传参/赋值改为 TypePHP AOT 兼容写法，并加入文件级修改说明。
+  - `composer.json` 的 autoload 改为 `classmap: ["packages/SabreAMF"]`；`project.yml` 将 `packages/SabreAMF` 从 `embedded-files` 移到 `sources`，与其它业务源码一同编译为原生代码。
+  - 清空 `SabreAMF_ClassMapper::$maps` 默认映射（其指向的 AMF3 消息类与 `ArrayCollection` 已删除）。
+  - `SabreAMF_InputStream::readDouble()` / `SabreAMF_OutputStream::writeDouble()` 改用 `unpack('E')` / `pack('E')` 显式大端双精度读写。
+  - 新增 `THIRD_PARTY_NOTICES.md` 标明 SabreAMF 版权、BSD 4-Clause 许可与本地修改清单；同步更新方案文档。
+  - `PlayHttpServer.php` 抽出 `createThroughStream(TcpConnection $connection): WMChunkStreamInterface`，只构造一个 chunk 流并补回 WebSocket 二进制类型设置。
+- **遇到的问题与根因**：
+  - AOT 下 FFmpeg 只完成 `connect`，无 `createStream`/`publish`，HTTP-FLV 404。探针对比 PHP 与 AOT 输出发现 `SabreAMF_InputStream::readDouble()` 在 AOT 下把 AMF0 `transId=1.0` 读成 `0.0`：`pack("S*", 256)` + `unpack("C*")` 的本机字节序探测在 AOT 生成代码中判断为大端，进而错误反转双精度字节，导致 `_result` 的 `transId` 编码错误、FFmpeg 停止后续交互。改用 `E` 格式后 PHP 与 AOT 探针输出完全一致。
+- **结论 / 验证结果**：
+  - `php tests/smoke.php`：244 项全过；`composer dump-autoload -o`：417 classes。
+  - `tpc.php project.yml --dry` 与完整编译成功，产物 `dist/media-server` 18MB。
+  - AOT 播放链路：HTTP-FLV 200（FLV 头 `46 4c 56 01 ...`）、WS-FLV 101 且 `Sec-WebSocket-Accept` 正确；RTMP 日志完整走到 `connect → releaseStream → FCPublish → createStream → publish → @setDataFrame`，FFmpeg 推流无错误。
+  - 推流压测：按 80% CPU 阈值自动停在 3200 路（8 ingest worker，steadyAvgCPU=95.5%，13.68Gbps），`E_CORE_ERROR=0`，共享内存段 51。
+- **下一步**：等待用户检查当前工作区改动，确认提交消息后再提交到 `feature-aot`。
+
 ## 2026-12-24 · 方案修订（用户反馈）
 
 - **阶段**：方案修订

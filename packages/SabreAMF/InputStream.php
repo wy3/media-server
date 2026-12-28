@@ -10,6 +10,10 @@
  * @copyright Copyright (C) 2006-2009 Rooftop Solutions. All rights reserved.
  * @author Evert Pot (http://www.rooftopsolutions.nl)
  * @licence http://www.freebsd.org/copyright/license.html  BSD License (4 Clause)
+ *
+ * Modified for MediaServer TypePHP AOT compatibility (2026-12):
+ *   - removed top-level require_once statements
+ *   - added type declarations / AOT-compatible reference semantics
  */
 class SabreAMF_InputStream
 {
@@ -19,13 +23,13 @@ class SabreAMF_InputStream
      *
      * @var int
      */
-    private $cursor = 0;
+    private int $cursor = 0;
     /**
      * rawData
      *
      * @var string
      */
-    private $rawData = '';
+    private string $rawData = '';
 
 
     /**
@@ -34,14 +38,11 @@ class SabreAMF_InputStream
      * @param string $data
      * @return void
      */
-    public function __construct($data)
+    public function __construct(string $data)
     {
 
         //Rawdata has to be a string
-        if (!is_string($data)) {
-            throw new Exception('Inputdata is not of type String');
-            return false;
-        }
+        
         $this->rawData = $data;
 
     }
@@ -52,12 +53,11 @@ class SabreAMF_InputStream
      * @param int $length
      * @return mixed
      */
-    public function &readBuffer($length)
+    public function readBuffer(int $length): string
     {
 
         if ($length + $this->cursor > strlen($this->rawData)) {
             throw new Exception('Buffer underrun at position: ' . $this->cursor . '. Trying to fetch ' . $length . ' bytes');
-            return false;
         }
         $data = substr($this->rawData, $this->cursor, $length);
         $this->cursor += $length;
@@ -70,7 +70,7 @@ class SabreAMF_InputStream
      *
      * @return int
      */
-    public function readByte()
+    public function readByte(): int
     {
 
         return ord($this->readBuffer(1));
@@ -82,12 +82,12 @@ class SabreAMF_InputStream
      *
      * @return int
      */
-    public function readInt()
+    public function readInt(): int
     {
 
         $block = $this->readBuffer(2);
         $int = unpack("n", $block);
-        return $int[1];
+        return (int)$int[1];
 
     }
 
@@ -97,17 +97,11 @@ class SabreAMF_InputStream
      *
      * @return float
      */
-    public function readDouble()
+    public function readDouble(): float
     {
-
         $double = $this->readBuffer(8);
-
-        $testEndian = unpack("C*", pack("S*", 256));
-        $bigEndian = !$testEndian[1] == 1;
-
-        if ($bigEndian) $double = strrev($double);
-        $double = unpack("d", $double);
-        return $double[1];
+        $result = unpack('E', $double);
+        return (float)$result[1];
     }
 
     /**
@@ -115,12 +109,12 @@ class SabreAMF_InputStream
      *
      * @return int
      */
-    public function readLong()
+    public function readLong(): int
     {
 
         $block = $this->readBuffer(4);
         $long = unpack("N", $block);
-        return $long[1];
+        return (int)$long[1];
     }
 
     /**
@@ -128,16 +122,16 @@ class SabreAMF_InputStream
      *
      * return int
      */
-    public function readInt24()
+    public function readInt24(): int
     {
 
         $block = chr(0) . $this->readBuffer(3);
         $long = unpack("N", $block);
-        return $long[1];
+        return (int)$long[1];
 
     }
 
-    public function isEnd()
+    public function isEnd(): bool
     {
         return !isset($this->rawData[$this->cursor + 1]);
     }

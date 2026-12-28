@@ -1,10 +1,8 @@
 <?php
 
-    require_once dirname(__FILE__) . '/../AMF3/Const.php';
-    require_once dirname(__FILE__) . '/../Const.php';
-    require_once dirname(__FILE__) . '/../Serializer.php';
-    require_once dirname(__FILE__) . '/../ITypedObject.php';
-    require_once dirname(__FILE__) . '/../ByteArray.php';
+
+
+
 
     /**
      * SabreAMF_AMF3_Serializer
@@ -17,6 +15,10 @@
      * @author Karl von Randow http://xk72.com/
      * @author Develar
      * @licence http://www.freebsd.org/copyright/license.html  BSD License (4 Clause)
+ *
+ * Modified for MediaServer TypePHP AOT compatibility (2026-12):
+ *   - removed top-level require_once statements
+ *   - added type declarations / AOT-compatible reference semantics
      * @uses SabreAMF_Const
      * @uses SabreAMF_AMF3_Const
      * @uses SabreAMF_ITypedObject
@@ -34,12 +36,12 @@
 
            if (is_null($forcetype)) {
                // Autodetecting data type
-               $type=false;
-               if (!$type && is_null($data))    $type = SabreAMF_AMF3_Const::DT_NULL;
-               if (!$type && is_bool($data))    {
+               $type = -1;
+               if ($type === -1 && is_null($data))    $type = SabreAMF_AMF3_Const::DT_NULL;
+               if ($type === -1 && is_bool($data))    {
                     $type = $data?SabreAMF_AMF3_Const::DT_BOOL_TRUE:SabreAMF_AMF3_Const::DT_BOOL_FALSE;
                 }
-                if (!$type && is_int($data)) {
+                if ($type === -1 && is_int($data)) {
                     // We essentially only got 29 bits for integers
                     if ($data > 0xFFFFFFF || $data < -268435456) {
                         $type = SabreAMF_AMF3_Const::DT_NUMBER;
@@ -47,11 +49,11 @@
                         $type = SabreAMF_AMF3_Const::DT_INTEGER;
                     }
                 }
-                if (!$type && is_float($data))   $type = SabreAMF_AMF3_Const::DT_NUMBER;
-                if (!$type && is_int($data))     $type = SabreAMF_AMF3_Const::DT_INTEGER;
-                if (!$type && is_string($data))  $type = SabreAMF_AMF3_Const::DT_STRING;
-                if (!$type && is_array($data))   $type = SabreAMF_AMF3_Const::DT_ARRAY;
-                if (!$type && is_object($data)) {
+                if ($type === -1 && is_float($data))   $type = SabreAMF_AMF3_Const::DT_NUMBER;
+                if ($type === -1 && is_int($data))     $type = SabreAMF_AMF3_Const::DT_INTEGER;
+                if ($type === -1 && is_string($data))  $type = SabreAMF_AMF3_Const::DT_STRING;
+                if ($type === -1 && is_array($data))   $type = SabreAMF_AMF3_Const::DT_ARRAY;
+                if ($type === -1 && is_object($data)) {
 
                     if ($data instanceof SabreAMF_ByteArray)
                         $type = SabreAMF_AMF3_Const::DT_BYTEARRAY;
@@ -62,7 +64,7 @@
 
 
                 }
-                if ($type===false) {
+                if ($type === -1) {
                     throw new Exception('Unhandled data-type: ' . gettype($data));
                     return null;
                 }
@@ -105,7 +107,7 @@
                 $classname = $data->getAMFClassName();
                 $data = $data->getAMFData();
 
-            } else if (!$classname = $this->getRemoteClassName(get_class($data))) {
+            } else if (  !$classname = $this->getRemoteClassName(get_class($data))) {
 
 
                 $classname = '';

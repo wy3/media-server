@@ -9,6 +9,7 @@ output: dist/media-server
 sources:
   - typephp/main.php
   - src
+  - packages/SabreAMF
   - vendor/evenement/evenement/src
   - vendor/workerman/workerman/src/Worker.php
   - vendor/workerman/workerman/src/Protocols/Http.php
@@ -24,7 +25,6 @@ embedded-files:
   - vendor/apix
   - vendor/psr
   - vendor/composer
-  - packages
 
 ext-deps:
   - pcntl

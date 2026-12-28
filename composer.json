@@ -30,12 +30,11 @@
         "psr-4": { 
             "MediaServer\\": "src"
         },
+        "classmap": [
+            "packages/SabreAMF"
+        ],
         "files": [
-            "src/functions.php",
-            "packages/SabreAMF/OutputStream.php",
-            "packages/SabreAMF/InputStream.php",
-            "packages/SabreAMF/AMF0/Serializer.php",
-            "packages/SabreAMF/AMF0/Deserializer.php"
+            "src/functions.php"
         ]
     }
 }

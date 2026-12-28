@@ -1,11 +1,9 @@
 <?php
 
-    require_once dirname(__FILE__) . '/../AMF3/Const.php';
-    require_once dirname(__FILE__) . '/../Const.php';
-    require_once dirname(__FILE__) . '/../TypedObject.php';
-    require_once dirname(__FILE__) . '/../Deserializer.php';
-    require_once dirname(__FILE__) . '/../ByteArray.php';
-    require_once dirname(__FILE__) . '/../Externalized.php';
+
+
+
+
 
     /**
      * SabreAMF_AMF3_Deserializer
@@ -18,6 +16,10 @@
      * @author Karl von Randow http://xk72.com/
      * @author Jim Mischel
      * @licence http://www.freebsd.org/copyright/license.html  BSD License (4 Clause)
+ *
+ * Modified for MediaServer TypePHP AOT compatibility (2026-12):
+ *   - removed top-level require_once statements
+ *   - added type declarations / AOT-compatible reference semantics
      * @uses SabreAMF_Const
      * @uses SabreAMF_AMF3_Const
      * @uses SabreAMF_TypedObject
@@ -159,7 +161,7 @@
 
                 }
 
-                $this->storedObjects[] =& $rObject;
+                $this->storedObjects[] = $rObject;
 
                 if ($encodingType & SabreAMF_AMF3_Const::ET_EXTERNALIZED) {
 
@@ -246,7 +248,7 @@
 
             $refIndex = count($this->storedObjects);
             $data = array();
-            $this->storedObjects[$refIndex] =& $data;
+            $this->storedObjects[$refIndex] = $data;
 
             $key = $this->readString();
 

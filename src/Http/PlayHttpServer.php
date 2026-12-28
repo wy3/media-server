@@ -6,6 +6,7 @@ namespace MediaServer\Http;
 
 use MediaServer\Flv\FlvPlayStream;
 use MediaServer\MediaServer;
+use MediaServer\Utils\WMChunkStreamInterface;
 use MediaServer\Utils\WMHttpChunkStream;
 use MediaServer\Utils\WMWsChunkStream;
 use Workerman\Connection\TcpConnection;
@@ -57,14 +58,21 @@ class PlayHttpServer extends HttpWMServer
         return true;
     }
 
+    /** 按连接协议构建对应的 chunk 流；返回接口类型以兼容 AOT 静态类型检查。 */
+    private function createThroughStream(TcpConnection $connection): WMChunkStreamInterface
+    {
+        if ($connection->protocol === Websocket::class) {
+            $connection->websocketType = Websocket::BINARY_TYPE_ARRAYBUFFER;
+            return new WMWsChunkStream($connection);
+        }
+        return new WMHttpChunkStream($connection);
+    }
+
     public function playMediaStream(Request $request, string $flvPath): void
     {
         //check stream
         if (MediaServer::hasPublishStream($flvPath)) {
-            $wsStream = new WMWsChunkStream($request->connection);
-            $httpStream = new WMHttpChunkStream($request->connection);
-            /** @var WMChunkStreamInterface $throughStream */
-            $throughStream = $request->connection->protocol === Websocket::class ? $wsStream : $httpStream;
+            $throughStream = $this->createThroughStream($request->connection);
             $playerStream = new FlvPlayStream($throughStream, $flvPath);
 
             $disableAudio = $request->get('disableAudio', false);

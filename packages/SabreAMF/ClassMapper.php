@@ -8,26 +8,22 @@
      * @copyright Copyright (C) 2006-2009 Rooftop Solutions. All rights reserved.
      * @author Evert Pot (http://www.rooftopsolutions.nl/)
      * @licence http://www.freebsd.org/copyright/license.html  BSD License (4 Clause)
+ *
+ * Modified for MediaServer TypePHP AOT compatibility (2026-12):
+ *   - removed top-level require_once statements
+ *   - added type declarations / AOT-compatible reference semantics
      */
 
-    require_once dirname(__FILE__) . '/AMF3/RemotingMessage.php';
-    require_once dirname(__FILE__) . '/AMF3/CommandMessage.php';
-    require_once dirname(__FILE__) . '/AMF3/AcknowledgeMessage.php';
-    require_once dirname(__FILE__) . '/AMF3/ErrorMessage.php';
-    require_once dirname(__FILE__) . '/ArrayCollection.php';
+
+
+
 
     final class SabreAMF_ClassMapper {
 
         /**
          * @var array
          */
-        static public $maps = array(
-            'flex.messaging.messages.RemotingMessage'    => 'SabreAMF_AMF3_RemotingMessage',
-            'flex.messaging.messages.CommandMessage'     => 'SabreAMF_AMF3_CommandMessage',
-            'flex.messaging.messages.AcknowledgeMessage' => 'SabreAMF_AMF3_AcknowledgeMessage',
-            'flex.messaging.messages.ErrorMessage'       => 'SabreAMF_AMF3_ErrorMessage',
-            'flex.messaging.io.ArrayCollection'          => 'SabreAMF_ArrayCollection'
-        );
+        static public $maps = array();
 
         /**
          * Assign this callback to intercept calls to getLocalClass
