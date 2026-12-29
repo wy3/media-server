@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace MediaServer\Rtmp;
 
 
-use MediaServer\Utils\BinaryStream;
+use MediaServer\Utils\BinaryInputStream;
 
 /**
  * Trait RtmpHandshakeTrait

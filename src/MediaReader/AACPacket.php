@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace MediaServer\MediaReader;
 
 
-use MediaServer\Utils\BinaryStream;
+use MediaServer\Utils\BinaryInputStream;
 
 class AACPacket
 {
@@ -27,11 +27,11 @@ class AACPacket
     public int $aacPacketType;
 
     /**
-     * @var BinaryStream
+     * @var BinaryInputStream
      */
-    public BinaryStream $stream;
+    public BinaryInputStream $stream;
 
-    public function __construct(BinaryStream $stream)
+    public function __construct(BinaryInputStream $stream)
     {
         $this->stream = $stream;
         $this->aacPacketType = $stream->readTinyInt();

@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace MediaServer\RemoteSource\Hls;
 
 use MediaServer\RemoteSource\Common\CodecConverter;
-use MediaServer\Utils\BinaryStream;
+use MediaServer\Utils\BinaryInputStream;
 
 /**
  * MPEG-TS 解复用器：首版支持 H.264 + AAC PES 转 MediaFrame。

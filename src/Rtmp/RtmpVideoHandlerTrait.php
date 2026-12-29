@@ -19,7 +19,7 @@ trait RtmpVideoHandlerTrait
          * @var $p RtmpPacket
          */
         $p = $this->currentPacket;
-        $videoFrame = new VideoFrame($p->payload, $p->clock);
+        $videoFrame = new VideoFrame($p->buffer->dump(), $p->clock);
         if ($this->videoCodecName === '') {
             // Enhanced RTMP 的 codecId 恒为 0，不能再用 videoCodec == 0 作为判定条件。
             // 只在能解析出非空名称时才落库：首帧未必是序列头/可识别帧，

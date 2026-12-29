@@ -15,7 +15,7 @@ use MediaServer\MediaReader\MediaFrame;
 use MediaServer\MediaReader\MetaDataFrame;
 use MediaServer\MediaReader\VideoFrame;
 use MediaServer\PushServer\PublishStreamInterface;
-use MediaServer\Utils\BinaryStream;
+use MediaServer\Utils\BinaryInputStream;
 use Workerman\Connection\TcpConnection;
 
 class FlvPublisherStream extends EventEmitter implements PublishStreamInterface
@@ -31,9 +31,9 @@ class FlvPublisherStream extends EventEmitter implements PublishStreamInterface
 
 
     /**
-     * @var BinaryStream|null
+     * @var BinaryInputStream|null
      */
-    protected ?BinaryStream $buffer = null;
+    protected ?BinaryInputStream $buffer = null;
 
 
     public ?FlvHeader $flvHeader = null;
@@ -135,7 +135,7 @@ class FlvPublisherStream extends EventEmitter implements PublishStreamInterface
         $this->input = $input;
         $this->publishPath = $path;
         $this->startTimestamp = timestamp();
-        $this->buffer = new BinaryStream();
+        $this->buffer = new BinaryInputStream();
     }
 
     /**
@@ -275,7 +275,8 @@ class FlvPublisherStream extends EventEmitter implements PublishStreamInterface
         $tag = $this->currentTag;
         switch ($tag->type) {
             case Flv::SCRIPT_TAG:
-                $metaData = Flv::scriptFrameDataRead($tag->data);
+                // 传入已有的 buffer，避免再 new 一个 BinaryInputStream 与一次 tag data 切片
+                $metaData = Flv::scriptFrameDataRead($this->buffer);
                 logger()->info("publisher {path} metaData: " . json_encode($metaData));
                 // AMF 数字以 float 反序列化，强类型下需转 int 后再赋值；stereo 为 bool 需换算为声道数
                 $this->videoWidth = (int)($metaData['dataObj']['width'] ?? 0);

@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace MediaServer\MediaReader;
 
 
-use MediaServer\Utils\BinaryStream;
+use MediaServer\Utils\BinaryInputStream;
 
 class AVCPacket
 {
@@ -16,9 +16,9 @@ class AVCPacket
 
     public int $avcPacketType;
     public int $compositionTime;
-    public BinaryStream $stream;
+    public BinaryInputStream $stream;
 
-    public function __construct(BinaryStream $stream)
+    public function __construct(BinaryInputStream $stream)
     {
         $this->stream = $stream;
         $this->avcPacketType = $stream->readTinyInt();

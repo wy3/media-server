@@ -22,12 +22,12 @@ use MediaServer\Rtmp\RtmpChunk;
 use MediaServer\Rtmp\RtmpChunkHandlerTrait;
 use MediaServer\Rtmp\RtmpPacket;
 use MediaServer\Rtmp\RtmpPacketTrait;
-use MediaServer\Utils\BinaryStream;
+use MediaServer\Utils\BinaryInputStream;
 
 /**
  * 分批喂入的 buffer（模拟 TCP 分片）。
  */
-class FragBuffer extends BinaryStream
+class FragBuffer extends BinaryInputStream
 {
     /** @var string 已到达但未消费的字节 */
     public string $pending = '';
@@ -110,7 +110,7 @@ class VerifyHost
     {
         $this->messages[] = [
             'type' => $p->type,
-            'payload' => $p->payload,
+            'payload' => $p->buffer->dump(),
             'clock' => $p->clock,
             'streamId' => $p->streamId,
             'ext' => $p->hasExtTimestamp,

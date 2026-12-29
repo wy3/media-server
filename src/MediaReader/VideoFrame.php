@@ -5,9 +5,9 @@ declare(strict_types=1);
 namespace MediaServer\MediaReader;
 
 
-use MediaServer\Utils\BinaryStream;
+use MediaServer\Utils\BinaryInputStream;
 
-class VideoFrame extends BinaryStream implements MediaFrame
+class VideoFrame extends BinaryInputStream implements MediaFrame
 {
     public int $FRAME_TYPE = MediaFrame::VIDEO_FRAME;
 

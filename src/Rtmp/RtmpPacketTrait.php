@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace MediaServer\Rtmp;
 
 
-use MediaServer\Utils\BinaryStream;
+use MediaServer\Utils\BinaryInputStream;
 
 
 /**
@@ -76,7 +76,7 @@ trait RtmpPacketTrait
             $size = $remain < $this->inChunkSize ? $remain : $this->inChunkSize;
             if ($size > 0) {
                 if ($stream->has($size)) {
-                    $p->payload .= $stream->readRaw($size);
+                    $p->buffer->appendRaw($stream->readRaw($size));
                     $p->bytesRead += $size;
                 } else {
                     return false;

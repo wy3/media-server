@@ -18,7 +18,7 @@ trait RtmpDataHandlerTrait
     {
         $p = $this->currentPacket;
         //AMF0 数据解释
-        $dataMessage = RtmpAMF::rtmpDataAmf0Reader($p->payload);
+        $dataMessage = RtmpAMF::rtmpDataAmf0Reader($p->buffer);
         logger()->info("rtmpDataHandler {$dataMessage['cmd']} " . json_encode($dataMessage));
         switch ($dataMessage['cmd']) {
             case '@setDataFrame':

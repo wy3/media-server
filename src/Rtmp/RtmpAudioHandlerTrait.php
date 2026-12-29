@@ -18,7 +18,7 @@ trait RtmpAudioHandlerTrait
          * @var $p RtmpPacket
          */
         $p = $this->currentPacket;
-        $audioFrame = new AudioFrame($p->payload, $p->clock);
+        $audioFrame = new AudioFrame($p->buffer->dump(), $p->clock);
 
 
         if ($this->audioCodec == 0) {

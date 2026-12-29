@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace MediaServer\MediaReader;
 
-use MediaServer\Utils\BinaryStream;
+use MediaServer\Utils\BinaryInputStream;
 
 /**
  * HEVC（H.265）视频包解析。
@@ -41,13 +41,13 @@ class HEVCPacket
     /**
      * 载荷起点：序列头为 hvcC 原始字节，帧为 NALU 区（4 字节长度前缀）。
      */
-    public BinaryStream $stream;
+    public BinaryInputStream $stream;
 
     /**
-     * @param BinaryStream $stream 已跳过「首字节 + FourCC」的流
+     * @param BinaryInputStream $stream 已跳过「首字节 + FourCC」的流
      * @param int $packetType Enhanced RTMP 从首字节取出的 packetType；legacy 传 -1 表示需自行读取
      */
-    public function __construct(BinaryStream $stream, int $packetType)
+    public function __construct(BinaryInputStream $stream, int $packetType)
     {
         $this->stream = $stream;
 
@@ -57,7 +57,7 @@ class HEVCPacket
         } else {
             // legacy codecId=12：packetType(1B) + cts(3B)
             if (!$stream->has(4)) {
-                $this->stream = new BinaryStream('');
+                $this->stream = new BinaryInputStream('');
                 return;
             }
             $this->hevcPacketType = $stream->readTinyInt();

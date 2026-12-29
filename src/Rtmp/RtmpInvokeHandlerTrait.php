@@ -23,7 +23,7 @@ trait RtmpInvokeHandlerTrait
         $b = microtime(true);
         $p = $this->currentPacket;
         //AMF0 数据解释
-        $invokeMessage = RtmpAMF::rtmpCMDAmf0Reader($p->payload);
+        $invokeMessage = RtmpAMF::rtmpCMDAmf0Reader($p->buffer);
 
         switch ($invokeMessage['cmd']) {
             case 'connect':
@@ -256,8 +256,9 @@ trait RtmpInvokeHandlerTrait
         $packet->chunkStreamId = RtmpChunk::CHANNEL_INVOKE;
         $packet->type = RtmpPacket::TYPE_INVOKE;
         $packet->streamId = $sid;
-        $packet->payload = RtmpAMF::rtmpCMDAmf0Creator($opt);
-        $packet->length = strlen($packet->payload);
+        $payload = RtmpAMF::rtmpCMDAmf0Creator($opt);
+        $packet->buffer->appendRaw($payload);
+        $packet->length = strlen($payload);
         $chunks = $this->rtmpChunksCreate($packet);
         $this->write($chunks);
     }
@@ -274,8 +275,9 @@ trait RtmpInvokeHandlerTrait
         $packet->chunkStreamId = RtmpChunk::CHANNEL_DATA;
         $packet->type = RtmpPacket::TYPE_DATA;
         $packet->streamId = $sid;
-        $packet->payload = RtmpAMF::rtmpDATAAmf0Creator($opt);
-        $packet->length = strlen($packet->payload);
+        $payload = RtmpAMF::rtmpDATAAmf0Creator($opt);
+        $packet->buffer->appendRaw($payload);
+        $packet->length = strlen($payload);
         $chunks = $this->rtmpChunksCreate($packet);
         $this->write($chunks);
     }
@@ -329,7 +331,7 @@ trait RtmpInvokeHandlerTrait
         $packet->chunkType = RtmpChunk::CHUNK_TYPE_0;
         $packet->chunkStreamId = RtmpChunk::CHANNEL_PROTOCOL;
         $packet->type = RtmpPacket::TYPE_EVENT;
-        $packet->payload = pack("nN", 6, $currentTimestamp);
+        $packet->buffer->appendRaw(pack("nN", 6, $currentTimestamp));
         $packet->length = 6;
         $chunks = $this->rtmpChunksCreate($packet);
         $this->write($chunks);

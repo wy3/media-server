@@ -148,8 +148,9 @@ trait RtmpPlayerTrait
         $packet->chunkType = RtmpChunk::CHUNK_TYPE_0;
         $packet->chunkStreamId = RtmpChunk::CHANNEL_DATA;
         $packet->type = RtmpPacket::TYPE_DATA;
-        $packet->payload = (string)$metaDataFrame;
-        $packet->length = strlen($packet->payload);
+        $payload = (string)$metaDataFrame;
+        $packet->buffer->appendRaw($payload);
+        $packet->length = strlen($payload);
         $packet->streamId = $this->playStreamId;
         $packet->timestamp = 0;
         return $this->sendPacket($packet);
@@ -165,9 +166,10 @@ trait RtmpPlayerTrait
         $packet->chunkType = RtmpChunk::CHUNK_TYPE_0;
         $packet->chunkStreamId = RtmpChunk::CHANNEL_AUDIO;
         $packet->type = RtmpPacket::TYPE_AUDIO;
-        $packet->payload = (string)$audioFrame;
+        $payload = (string)$audioFrame;
+        $packet->buffer->appendRaw($payload);
         $packet->timestamp = $audioFrame->timestamp;
-        $packet->length = strlen($packet->payload);
+        $packet->length = strlen($payload);
         $packet->streamId = $this->playStreamId;
         return $this->sendPacket($packet);
     }
@@ -182,8 +184,9 @@ trait RtmpPlayerTrait
         $packet->chunkType = RtmpChunk::CHUNK_TYPE_0;
         $packet->chunkStreamId = RtmpChunk::CHANNEL_VIDEO;
         $packet->type = RtmpPacket::TYPE_VIDEO;
-        $packet->payload = (string)$videoFrame;
-        $packet->length = strlen($packet->payload);
+        $payload = (string)$videoFrame;
+        $packet->buffer->appendRaw($payload);
+        $packet->length = strlen($payload);
         $packet->streamId = $this->playStreamId;
         $packet->timestamp = $videoFrame->timestamp;
         return $this->sendPacket($packet);

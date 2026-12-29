@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace MediaServer\Rtmp;
 
 use \Exception;
-use MediaServer\Utils\BinaryStream;
+use MediaServer\Utils\BinaryInputStream;
 
 /**
  * Trait RtmpChunkHandlerTrait
@@ -31,7 +31,7 @@ trait RtmpChunkHandlerTrait
     public function onChunkData(): void
     {
         /**
-         * @var $stream BinaryStream
+         * @var $stream BinaryInputStream
          */
         $stream = $this->buffer;
 
@@ -97,7 +97,7 @@ trait RtmpChunkHandlerTrait
                         $p->hasExtTimestamp = true;
                     }
 
-                    $p->payload .= $stream->readRaw($size);
+                    $p->buffer->appendRaw($stream->readRaw($size));
                     $p->bytesRead += $size;
                     $p->chunkType = RtmpChunk::CHUNK_TYPE_3;
                     $p->state = RtmpPacket::PACKET_STATE_PAYLOAD;
@@ -175,7 +175,8 @@ trait RtmpChunkHandlerTrait
 
             $size = min($remain, $chunkSize);
             //logger()->debug("rtmpChunksCreate remain {$remain} size {$size}");
-            $out .= substr($packet->payload, $readOffset, $size);
+            $body = $packet->buffer->dump();
+            $out .= substr($body, $readOffset, $size);
             $readOffset += $size;
             if ($readOffset < $packet->length) {
                 //payload 还没读取完

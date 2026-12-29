@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace MediaServer\Flv;
 
 use Exception;
+use MediaServer\Utils\BinaryInputStream;
 use SabreAMF_AMF0_Deserializer;
-use SabreAMF_InputStream;
 use function ord;
 
 class Flv
@@ -37,16 +37,15 @@ class Flv
     }
 
     /**
-     * @param string $scriptData
+     * @param BinaryInputStream $stream 已定位到 tag data 起点的流
      * @return array
      * @throws Exception
      */
-    static function scriptFrameDataRead(string $scriptData): array
+    static function scriptFrameDataRead(BinaryInputStream $stream): array
     {
         static $scriptMetaDataCode = [
             'onMetaData' => ['dataObj']
         ];
-        $stream = new SabreAMF_InputStream($scriptData);
         $deserializer = new SabreAMF_AMF0_Deserializer($stream);
         $result = [
             'cmd' => null,

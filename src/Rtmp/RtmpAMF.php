@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace MediaServer\Rtmp;
 
+use MediaServer\Utils\BinaryInputStream;
+use MediaServer\Utils\BinaryOutputStream;
+
 class RtmpAMF
 {
 
@@ -41,9 +44,8 @@ class RtmpAMF
     ];
 
 
-    public static function rtmpCMDAmf0Reader(string $payload): array
+    public static function rtmpCMDAmf0Reader(BinaryInputStream $stream): array
     {
-        $stream = new \SabreAMF_InputStream($payload);
         $deserializer = new \SabreAMF_AMF0_Deserializer($stream);
         $result = [
             'cmd' => null,
@@ -79,10 +81,9 @@ class RtmpAMF
     }
 
 
-    public static function rtmpDataAmf0Reader(string $payload): array
+    public static function rtmpDataAmf0Reader(BinaryInputStream $stream): array
     {
 
-        $stream = new \SabreAMF_InputStream($payload);
         $deserializer = new \SabreAMF_AMF0_Deserializer($stream);
         $result = [
             'cmd' => null,
@@ -122,7 +123,7 @@ class RtmpAMF
     public static function rtmpCMDAmf0Creator(array $opt): string
     {
 
-        $outputStream = new \SabreAMF_OutputStream();
+        $outputStream = new BinaryOutputStream();
         $serializer = new \SabreAMF_AMF0_Serializer($outputStream);
         $serializer->writeAMFData($opt['cmd']);
         if (isset(self::RTMP_CMD_CODE[$opt['cmd']])) {
@@ -145,7 +146,7 @@ class RtmpAMF
     public static function rtmpDATAAmf0Creator(array $opt): string
     {
 
-        $outputStream = new \SabreAMF_OutputStream();
+        $outputStream = new BinaryOutputStream();
         $serializer = new \SabreAMF_AMF0_Serializer($outputStream);
         $serializer->writeAMFData($opt['cmd']);
         if (isset(self::RTMP_DATA_CODE[$opt['cmd']])) {

@@ -1,5 +1,7 @@
 <?php
 
+use MediaServer\Utils\BinaryInputStream;
+
     /**
      * SabreAMF_Deserializer
      *
@@ -25,17 +27,17 @@
         /**
          * stream
          *
-         * @var SabreAMF_InputStream
+         * @var BinaryInputStream
          */
-        protected SabreAMF_InputStream $stream;
+        protected BinaryInputStream $stream;
 
         /**
          * __construct
          *
-         * @param SabreAMF_InputStream $stream
+         * @param BinaryInputStream $stream
          * @return void
          */
-        public function __construct(SabreAMF_InputStream $stream) {
+        public function __construct(BinaryInputStream $stream) {
 
             $this->stream = $stream;
 

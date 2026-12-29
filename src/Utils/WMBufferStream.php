@@ -8,7 +8,7 @@ use Evenement\EventEmitterInterface;
 use Evenement\EventEmitterTrait;
 use Workerman\Connection\TcpConnection;
 
-class WMBufferStream extends BinaryStream implements EventEmitterInterface
+class WMBufferStream extends BinaryInputStream implements EventEmitterInterface
 {
     use EventEmitterTrait;
 

@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace MediaServer\Rtmp;
 
 
+use MediaServer\Utils\BinaryInputStream;
+
 class RtmpPacket
 {
     const PACKET_STATE_BEGIN = 0;
@@ -67,9 +69,20 @@ class RtmpPacket
     public bool $hasExtTimestamp = false;
 
     public int $bytesRead = 0;
-    public string $payload = "";
+
+    /**
+     * 消息体唯一存储（chunk 层 appendRaw 追加，业务层顺着读）。
+     *
+     * @var BinaryInputStream
+     */
+    public BinaryInputStream $buffer;
 
     public int $state = self::PACKET_STATE_BEGIN;
+
+    public function __construct()
+    {
+        $this->buffer = new BinaryInputStream();
+    }
 
     public function reset(): void
     {
@@ -82,14 +95,14 @@ class RtmpPacket
         $this->hasAbsTimestamp = false;
         $this->hasExtTimestamp = false;
         $this->bytesRead = 0;
-        $this->payload = "";
+        $this->buffer->flush();
         $this->state = self::PACKET_STATE_BEGIN;
     }
 
     public function free(): void
     {
-        $this->payload = "";
         $this->bytesRead = 0;
+        $this->buffer->flush();
     }
 
     public function isReady(): bool

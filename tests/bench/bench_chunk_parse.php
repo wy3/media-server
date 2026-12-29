@@ -22,12 +22,12 @@ use MediaServer\Rtmp\RtmpChunk;
 use MediaServer\Rtmp\RtmpChunkHandlerTrait;
 use MediaServer\Rtmp\RtmpPacket;
 use MediaServer\Rtmp\RtmpPacketTrait;
-use MediaServer\Utils\BinaryStream;
+use MediaServer\Utils\BinaryInputStream;
 
 /**
  * 具备「整块喂入」能力的 buffer，语义等同 WMBufferStream 的 recvBuffer。
  */
-class BenchBuffer extends BinaryStream
+class BenchBuffer extends BinaryInputStream
 {
     /**
      * @param string $data 一次 TCP 读到的全部字节
