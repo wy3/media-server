@@ -64,6 +64,7 @@ The `relay` workers pull remote RTSP, HTTP-FLV, WS-FLV or HLS addresses into loc
 
 - Add, edit, start, stop and remove configs in the Pull configs panel, including protocol, local path, automatic recording and global proxy settings
 - RTSP sources support Basic and Digest authentication; Basic is used when the source accepts it
+- RTSP audio supports AAC-LC passthrough (RFC 3640 AAC-hbr). `audioPolicy=use` (default) uses the audio track and `ignore` drops it. G.711 (PCMU/PCMA) audio is not converted yet; the transcode design is recorded in [docs/rtsp-audio.md](docs/rtsp-audio.md)
 - Local streams reuse playback, recording and cover snapshots; configs and runtime state are stored in SQLite
 - Configs can start automatically with the server; status, last error and last connection time are shown in the table
 - Automatic recording is disabled by default for pulled streams and can be enabled per config; manual recording switches in the live table still take effect
@@ -216,6 +217,8 @@ Cover snapshots are configured through environment variables:
 | `MP_COVER_REFRESH_INTERVAL` | `60` | Refresh interval in seconds |
 | `MP_COVER_TRACE` | unset | Set to `1` to log each worker's shard assignment to `/tmp/cover_trace_<shardId>.log` |
 
+Shared-memory stream directory capacity is configured with `MP_SHM_DIRECTORY_CAPACITY` (default `8192` entries; each concurrent stream takes one entry, so 6400 streams fit in the default). The directory segment is created by the control process, and other processes follow the capacity recorded in its header.
+
 In production, always change the default credentials and put the admin console plus the playback endpoint behind a reverse proxy with access control.
 
 ## Recording and Playback
@@ -328,6 +331,7 @@ Reproduce with `tests/bench/ramp_push_linux.sh` and `tests/bench/hold_pull.sh`.
 |---|---|
 | [docs/rtmp-parsing-performance.md](docs/rtmp-parsing-performance.md) | RTMP parsing hot-path analysis |
 | [docs/performance-improvements.md](docs/performance-improvements.md) | Performance analysis and improvement plan |
+| [docs/rtsp-audio.md](docs/rtsp-audio.md) | RTSP audio: supported codecs, `audioPolicy`, data flow, capacity and test plan |
 | [tests/bench/PROCEDURE.md](tests/bench/PROCEDURE.md) | Full test procedure, setup, metric definitions, FAQ |
 | [tests/bench/RESULTS.md](tests/bench/RESULTS.md) | Multi-process benchmark data |
 | [tests/bench/RESULTS_EN.md](tests/bench/RESULTS_EN.md) | Full data and analysis (English) |
@@ -445,6 +449,7 @@ record/           Recording output (git-ignored)
 - Multi-process deployment: control / ingest / play / record / cover / relay / admin / playback run as separate single-purpose workers; add play workers to scale playback and ingest workers to scale publishing
 - Remote source pull and time-range playback are experimental; HLS pull depends on the stability of remote segments
 - RTSP authentication support covers Digest and Basic; sources that require other schemes are not supported
+- RTSP audio supports AAC-LC only; G.711 (PCMU/PCMA) audio is not converted yet and the transcode plan is pending implementation ([docs/rtsp-audio.md](docs/rtsp-audio.md))
 - Recording and time-range playback are experimental (task scheduling, per-stream switches, dedicated playback pool); they are not covered by the capacity benchmarks above, which run with recording disabled
 - Cover snapshots are Linux-only (FFI + libav); on other platforms set `MP_COVER_COUNT=0`. H.265 covers need several consecutive frames per capture because the decoder buffers reordered frames
 - The latency measurement method is only accurate to ±30 ms — it can detect order-of-magnitude degradation but not fine differences

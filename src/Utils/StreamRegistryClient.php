@@ -213,12 +213,14 @@ class StreamRegistryClient
      */
     private function handleMessage(array $msg): void
     {
-        // hello 的 ok 回复（mid=0 且无 op/paths 字段）
-        if (($msg['mid'] ?? -1) === 0 && !isset($msg['op']) && !isset($msg['paths'])) {
+        // hello 的 ok 回复（mid=0、ok=true 且无 op/paths 字段）；只在尚未握手时接受，
+        // 避免把其它 mid=0 的回复误判为握手成功
+        if (!$this->handshaken && ($msg['mid'] ?? -1) === 0 && ($msg['ok'] ?? false) === true
+            && !isset($msg['op']) && !isset($msg['paths'])) {
             $this->handshaken = true;
             $outbox = $this->outbox;
             $this->outbox = [];
-            logger()->debug('[registry-client] handshake ok, flush outbox n={n}', ['n' => count($outbox)]);
+            logger()->debug('[registry-client] handshake ok, flush outbox n={n}', ['n' => count($outbox), 'role' => $this->role]);
             foreach ($outbox as $m) {
                 $this->conn?->send(json_encode($m) . "\n");
             }

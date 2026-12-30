@@ -42,7 +42,7 @@
   "url": "https://wy3.github.io/media-server/zh/",
   "codeRepository": "https://github.com/wy3/media-server",
   "downloadUrl": "https://github.com/wy3/media-server/releases",
-  "license": "https://github.com/wy3/media-server/blob/main/LICENSE",
+  "license": "https://github.com/wy3/media-server/blob/master/LICENSE",
   "programmingLanguage": "PHP",
   "runtimePlatform": "PHP >= 8.2",
   "offers": {
@@ -256,7 +256,7 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 7h16M4 12h10M4 17h7"/><circle cx="18" cy="17" r="3"/></svg>
           </span>
           <h3>远端拉流配置</h3>
-          <p>relay worker 将 RTSP、HTTP-FLV、WS-FLV 或 HLS 地址拉取为本机直播流；RTSP 支持 Digest 与 Basic 认证。后台提供新增、启停、自动录像与代理设置，状态文案与界面语言同步。</p>
+          <p>relay worker 将 RTSP、HTTP-FLV、WS-FLV 或 HLS 地址拉取为本机直播流；RTSP 支持 Digest 与 Basic 认证，音频支持 AAC-LC 直通，G.711 转码仍为设计方案。后台提供新增、启停、自动录像与代理设置，状态文案与界面语言同步。</p>
         </article>
 
         <article class="card reveal">
@@ -367,8 +367,8 @@
         <article class="step"><span class="step-num">2</span><div class="step-body"><h3>直播推拉验证</h3><div class="code"><button class="copy" type="button">复制</button><pre><code>curl -N http://127.0.0.1:18080/live/stream.flv</code></pre></div><p class="step-note">HTTP-FLV 与 RTMP 推拉共用 <code>start.php</code> 入口。</p></div></article>
       </div>
       <div class="cards reveal" style="margin-top:18px">
-        <article class="card"><h3>依赖</h3><p>PHP 8.2+、ext-json、ext-shmop、workerman/workerman ^5.2、evenement/evenement ^3.0、apix/log ^1.2。封面截图另需 ext-ffi 与 vendor/ffmpeg/lib 下的精简 libav（仅 Linux，设 MP_COVER_COUNT=0 可关闭）。推流与 E2E 需要 ffmpeg / ffprobe；后台为原生 JS，无 Node 构建步骤。</p></article>
-        <article class="card"><h3>配置</h3><p>在 <code>start.php</code> 中修改 <code>ServerConfig</code>，也可用 MP_INGEST_COUNT、MP_PLAY_COUNT、MP_*_PORT、MP_REGISTRY_*、MP_SHM_* 与 MP_MEMORY_LIMIT 环境变量覆盖。</p></article>
+        <article class="card"><h3>依赖</h3><p>PHP 8.2+、ext-json、ext-shmop、workerman/workerman ^5.2、evenement/evenement ^3.0、apix/log ^1.2。封面截图另需 ext-ffi 与 vendor/ffmpeg/lib 下的精简 libav（仅 Linux，设 MP_COVER_COUNT=0 可关闭）。推流与 E2E 需要 ffmpeg / ffprobe。管理后台为 Vue 3 + Vite 应用，构建产物已提交在 public/admin，运行服务不需要 Node。</p></article>
+        <article class="card"><h3>配置</h3><p>在 <code>start.php</code> 中修改 <code>ServerConfig</code>，也可用 MP_INGEST_COUNT、MP_PLAY_COUNT、MP_*_PORT、MP_REGISTRY_*、MP_SHM_*（含 MP_SHM_DIRECTORY_CAPACITY，默认 8192）环境变量覆盖。</p></article>
         <article class="card"><h3>后台增强</h3><p>后台可查看实时码率、流详情与封面缩略图；录像页按流聚合，支持清理与标准 MP4 回放；拉流配置支持 RTSP、自动录像，状态文案与界面语言同步。</p></article>
         <article class="card"><h3>运行修复</h3><p>getSettings 与 listRecordFiles 改由 admin 本地处理；进程入口补齐 Worker::runAll；admin 只提供静态后台，play 只提供 FLV。</p></article>
       </div>
@@ -382,7 +382,7 @@
       <header class="section-head reveal">
         <p class="kicker">管理后台</p>
         <h2>管理后台界面</h2>
-        <p class="section-sub">原生 JS 单页应用，无构建步骤，由 admin 进程提供。</p>
+        <p class="section-sub">Vue 3 + Vite 单页应用，构建产物提交在 public/admin，由 admin 进程提供。</p>
       </header>
 
       <div class="shots reveal">
@@ -509,13 +509,13 @@
         <p class="kicker">已知限制</p>
         <h2>适用场景与限制</h2>
         <p class="section-sub">与 README 中的「已知限制」一致，选型前建议先确认。</p>
-        <a class="link-arrow" href="https://github.com/wy3/media-server/blob/main/README_ZH.md#已知限制" target="_blank" rel="noopener">查看完整限制列表</a>
+        <a class="link-arrow" href="https://github.com/wy3/media-server/blob/master/README_ZH.md#已知限制" target="_blank" rel="noopener">查看完整限制列表</a>
       </div>
       <ul class="limit-list reveal">
         <li>多 worker 部署需要 ext-shmop；共享内存段由多路流共同使用</li>
         <li>封面截图仅 Linux（ext-ffi + vendor/ffmpeg/lib 精简 libav），其它平台设 MP_COVER_COUNT=0</li>
         <li>H.265 推流在 FFmpeg 6.x 下走 legacy FLV codecId=12 即可；Enhanced RTMP hvc1 需要 FFmpeg 7.x</li>
-        <li>远端拉流与按时间回放为实验性功能；RTSP 支持 Digest 与 Basic 认证</li>
+        <li>远端拉流与按时间回放为实验性功能；RTSP 支持 Digest 与 Basic 认证，RTSP 音频仅支持 AAC-LC 直通（G.711 转码仍为设计方案）</li>
         <li>仅支持 H.264 / H.265 + AAC 编码流</li>
         <li>浏览器播放 H.265 依赖系统 HEVC 解码能力</li>
         <li>生产环境请修改默认账号密码并置于反向代理访问控制之后</li>
@@ -538,7 +538,7 @@
     </div>
     <nav class="footer-links" aria-label="Footer">
       <a href="https://github.com/wy3/media-server" target="_blank" rel="noopener">GitHub</a>
-      <a href="https://github.com/wy3/media-server/blob/main/README_ZH.md" target="_blank" rel="noopener">文档</a>
+      <a href="https://github.com/wy3/media-server/blob/master/README_ZH.md" target="_blank" rel="noopener">文档</a>
       <a href="https://github.com/wy3/media-server/releases" target="_blank" rel="noopener">Releases</a>
       <a href="https://github.com/wy3/media-server/issues" target="_blank" rel="noopener">Issues</a>
     </nav>

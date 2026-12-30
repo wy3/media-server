@@ -63,10 +63,12 @@
 
 - 在「拉流配置」页面新增、编辑、启动、停止或删除配置，支持协议、本地流路径、自动录像和全局代理设置
 - RTSP 支持 Digest 与 Basic 认证；源端接受 Basic 时会使用 Basic 完成握手
+- RTSP 音频支持 AAC-LC 直通（RFC 3640 AAC-hbr）；`audioPolicy=use`（默认）使用音频轨道，`ignore` 忽略音频。G.711（PCMU/PCMA）音频暂未转码，转码设计见 [docs/rtsp-audio.md](docs/rtsp-audio.md)
 - 本地流复用现有的播放、录像与封面截图流程；配置与运行状态保存在 SQLite 中
 - 服务启动后可自动拉流；状态、最近错误和最近连接时间显示在列表中
 - 远端拉流的自动录像默认关闭，可在每条配置中单独开启；直播列表中的手动录像开关仍然生效
 - 通过 `MP_RELAY_COUNT` 设置拉流 worker 数
+
 ### 录像（实验性）
 
 - H.264/AAC、H.265/AAC 实时封装为 fMP4（`ftyp + moov + moof/mdat`）
@@ -214,6 +216,8 @@ Web 播放可配合 [mpegts.js](https://github.com/xqq/mpegts.js)、[Aliplayer](
 | `MP_COVER_REFRESH_INTERVAL` | `60` | 刷新周期（秒） |
 | `MP_COVER_TRACE` | 未设置 | 设为 `1` 时每个进程把分片处理记录写入 `/tmp/cover_trace_<shardId>.log` |
 
+共享内存流目录容量通过 `MP_SHM_DIRECTORY_CAPACITY` 配置（默认 `8192` 条；每路并发流占 1 条，默认容量可容纳 6400 路并发推流）。目录段由 control 进程创建，其它进程以段头记录的容量为准。
+
 生产环境请务必修改默认账号密码，并将管理后台与回放接口置于反向代理的访问控制之后。
 
 ## 录像与回放
@@ -321,6 +325,7 @@ PHP 8.3.6 / event 3.2.0）、1080p30 4096 kb/s、Linux ffmpeg `-c copy` 推流
 |---|---|
 | [docs/rtmp-parsing-performance.md](docs/rtmp-parsing-performance.md) | RTMP 解析热路径剖析 |
 | [docs/performance-improvements.md](docs/performance-improvements.md) | 压测瓶颈分析与改进方案（含实测开销拆解与优先级） |
+| [docs/rtsp-audio.md](docs/rtsp-audio.md) | RTSP 音频说明：支持编码、`audioPolicy`、数据流、容量与测试计划 |
 | [tests/bench/PROCEDURE.md](tests/bench/PROCEDURE.md) | 完整测试流程、环境准备、指标统计方式、常见问题 |
 | [tests/bench/RESULTS.md](tests/bench/RESULTS.md) | 最新多进程性能数据与分析 |
 | [tests/bench/RESULTS_EN.md](tests/bench/RESULTS_EN.md) | Full data and analysis (English) |
@@ -426,6 +431,7 @@ record/           录像输出目录（已 git 忽略）
 - 多进程部署：control / ingest / play / record / cover / relay / admin / playback 各为单用途 worker；增加 play worker 扩展拉流，增加 ingest worker 扩展推流
 - 远端源拉流与按时间回放为实验性功能；HLS 拉流依赖远端分片的稳定性
 - RTSP 认证支持 Digest 与 Basic；需要其它认证方式的源暂不支持
+- RTSP 音频仅支持 AAC-LC 直通；G.711（PCMU/PCMA）音频暂未转码，转码方案待实现（[docs/rtsp-audio.md](docs/rtsp-audio.md)）
 - 录像与指定时间回放为实验性功能（任务调度、按流开关、独立回放进程池），不参与上面的容量基准测试（基准测试关闭录像）
 - 封面截图仅支持 Linux（依赖 FFI + libav），其它平台请设 `MP_COVER_COUNT=0`。H.265 封面每次截图需要连续送入多帧，因为解码器有重排序缓冲
 - 时延测试方法精度有限（±30ms），仅能检测数量级劣化，不能用于精细对比

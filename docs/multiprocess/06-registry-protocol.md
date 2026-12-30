@@ -70,6 +70,7 @@
 | `admin.list` | — | `{paths:[...]}` |
 | `admin.stats` | — | `{stats:{...}}`（各进程上报的聚合） |
 | `admin.kick` | `{path}` | `{ok}`（control 向 owner 发 kick 并广播 unpublish） |
+| `admin.cover.set` | `{path, file, generatedAt, source}` | `{ok, op:"admin.cover.set"}`（fire-and-forget；回复带 `op`，避免与 hello 的 `mid=0` ok 回复混淆） |
 
 ### 3.5 连接生命周期
 

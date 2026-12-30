@@ -15,6 +15,46 @@ native multi-process).
 > rtmpstress and sb_rtmp_publish has been removed (conclusions remain in
 > "Deprecated benchmark tools").
 
+## 2026-12-30 develop branch re-run (after stream directory capacity increase)
+
+Re-ran the standard push and pull scripts on `develop` (`a7aa584`, shared-memory stream directory capacity made configurable, default 8192 entries).
+
+Environment: WSL2 Ubuntu 24.04, AMD Ryzen 9 9900X (12 physical / 24 logical cores), 31 GB RAM, PHP 8.4.29 + event 4.0.2, sample `tests/bench/samples/1080p30_4m.flv`.
+Settings: `MP_CPU_AFFINITY=1`, `MP_SHM_DATAKB=2048`, `MP_COVER_COUNT=0` (cover workers disabled); recording and relay were not exercised.
+
+Push:
+
+```bash
+MP_CPU_AFFINITY=1 MP_SHM_DATAKB=2048 MP_COVER_COUNT=0 bash tests/bench/ramp_push_linux.sh 8 150 6400 400
+```
+
+| Metric | Value |
+|---|---:|
+| Capacity | **6400 / 6400** (every 400-stream batch fully registered) |
+| Steady average CPU (ingest=8) | **45.4%** |
+| Loopback throughput | **21.03 Gbps** (FLV theoretical 26.65 Gbps, 79%) |
+| shm segments | 101 |
+| `add publisher` count | 6400 |
+| `registry timeout` / `capacity exhausted` | 0 / 0 |
+
+Pull:
+
+```bash
+MP_CPU_AFFINITY=1 MP_SHM_DATAKB=2048 MP_COVER_COUNT=0 bash tests/bench/hold_pull.sh 8 6000 60 2
+```
+
+| Metric | Value |
+|---|---:|
+| Retention | **6000 / 6000** (full at +5s, held through the steady window) |
+| Steady play CPU (average of 8 workers) | about 60–68% |
+| Loopback Tx | **25.22 Gbps** (FLV theoretical 24.90 Gbps, 101%) |
+
+Notes:
+
+- Other workloads were running on the machine during the re-run, so push steady CPU and throughput are lower than the 2026-12-03 baseline (60.9% / 26.99 Gbps); pull matches the baseline.
+- With the default `MP_SHM_DATAKB=8192`, WSL ran out of memory and restarted near 5600 streams; with 2048 the full 6400-stream run completed.
+- With the default cover worker enabled, it kept about one core busy at high concurrency and `registry timeout` appeared during push connection setup; disabling cover removed the issue.
+
 ## 2026-12-14 shared-memory write optimization (same-machine A/B)
 
 `SharedMemoryFrameBus::write()` now maintains publish progress (`writeSeq` /

@@ -51,6 +51,7 @@
 | 拉流 | play=8 | **6000 路** | 21–22% / 进程 | **25.69 Gbps** | 100% 保持 |
 
 推流侧通过 `MP_SHM_SLOTS_PER_ARENA=64` 设置每段容纳 64 路流，多路流共用一个共享内存段。
+共享内存流目录容量默认 8192 条（`MP_SHM_DIRECTORY_CAPACITY` 可调整），足够 6400 路并发推流登记。
 验证脚本：`tests/smoke.php`（53 项）、`verify_rtmp_chunk_parse.php`（41 项）、`verify_shm_arena.php`（18 项）全部通过；300 路推拉流全量解码 0 错误。
 
 ## 依赖
