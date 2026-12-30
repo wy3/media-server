@@ -12,6 +12,46 @@
 > 早期单进程架构、Windows ffmpeg、rtmpstress、sb_rtmp_publish 等方案的
 > 数据已清理（结论保留在「已弃用的压测工具」一节）。
 
+## 2026-12-30 develop 分支复测（流目录扩容后）
+
+在 `develop`（`a7aa584`，共享内存流目录扩容至可配置容量、默认 8192 条）上用标准脚本复测推流与拉流。
+
+环境：WSL2 Ubuntu 24.04，AMD Ryzen 9 9900X（12 物理核 / 24 逻辑核），31 GB 内存，PHP 8.4.29 + event 4.0.2，样本 `tests/bench/samples/1080p30_4m.flv`。
+参数：`MP_CPU_AFFINITY=1`、`MP_SHM_DATAKB=2048`、`MP_COVER_COUNT=0`（关闭封面进程），录像与 relay 不参与本次压测。
+
+推流：
+
+```bash
+MP_CPU_AFFINITY=1 MP_SHM_DATAKB=2048 MP_COVER_COUNT=0 bash tests/bench/ramp_push_linux.sh 8 150 6400 400
+```
+
+| 指标 | 值 |
+|---|---:|
+| 容量 | **6400 / 6400**（每批 400 路全部建满） |
+| 稳态平均 CPU（ingest=8） | **45.4%** |
+| 回环吞吐 | **21.03 Gbps**（FLV 理论 26.65 Gbps，79%） |
+| shm 段数 | 101 |
+| `add publisher` 计数 | 6400 |
+| `registry timeout` / `capacity exhausted` | 0 / 0 |
+
+拉流：
+
+```bash
+MP_CPU_AFFINITY=1 MP_SHM_DATAKB=2048 MP_COVER_COUNT=0 bash tests/bench/hold_pull.sh 8 6000 60 2
+```
+
+| 指标 | 值 |
+|---|---:|
+| 保持率 | **6000 / 6000**（+5s 建满，稳态全程保持） |
+| play 稳态 CPU（8 worker 平均） | 约 60–68% |
+| 回环 Tx | **25.22 Gbps**（FLV 理论 24.90 Gbps，101%） |
+
+说明：
+
+- 复测时机器上同时运行着其他工作负载，推流稳态 CPU 与吞吐低于 2026-12-03 基线（60.9% / 26.99 Gbps），拉流结果与基线一致。
+- 首次按默认 `MP_SHM_DATAKB=8192` 运行时，爬坡到 5600 路附近 WSL 内存不足并重启；改用 2048 后 6400 路完整跑通。
+- 复测中发现默认开启的 cover 进程在高并发下持续占满约 1 个核，推流建连阶段出现 `registry timeout`；关闭 cover 后无此现象。
+
 ## 2026-12-14 共享内存写入优化（同机对照）
 
 `SharedMemoryFrameBus::write()` 改为由生产者本地维护发布进度（`writeSeq` /

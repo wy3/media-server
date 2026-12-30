@@ -1,17 +1,19 @@
 # RTSP 音频功能说明
 
-本文说明 RTSP 拉流的音频处理能力：支持哪些编码、数据如何流转、G.711 转码的实现方式与容量边界。RTSP 接入整体设计见 [rtsp-ingest-design.md](./rtsp-ingest-design.md)。
+本文说明 RTSP 拉流的音频处理能力：当前支持哪些编码、数据如何流转，以及 G.711 转 AAC 的设计方案与容量边界。RTSP 接入整体设计见 [rtsp-ingest-design.md](./rtsp-ingest-design.md)。
+
+> **当前状态**：已实现的是 AAC-LC 直通与 `audioPolicy` 音频开关；G.711（PCMU/PCMA）转 AAC 为设计方案，尚未实现（实施计划见 [plans/2026-12-22-rtsp-g711-aac-ffi.md](./plans/2026-12-22-rtsp-g711-aac-ffi.md)）。下文第 3.2 节及之后标注为“设计方案”的内容描述该方案的实现方式与容量评估。
 
 ## 1. 支持范围
 
 | 音频编码 | RTP 负载 | 处理方式 | 状态 |
 |---|---|---|---|
 | AAC-LC | 动态 PT，RFC 3640 AAC-hbr | 直通：拆出 raw AAC 帧，封装为 FLV audio tag | 已支持 |
-| G.711A（PCMA） | 静态 PT 8 | PHP 查表反压扩为 PCM，FFI 调 libavcodec 编码为 AAC | 设计中 |
-| G.711U（PCMU） | 静态 PT 0 | 同上 | 设计中 |
+| G.711A（PCMA） | 静态 PT 8 | PHP 查表反压扩为 PCM，FFI 调 libavcodec 编码为 AAC | 设计中，尚未实现 |
+| G.711U（PCMU） | 静态 PT 0 | 同上 | 设计中，尚未实现 |
 | G.726 / MP2 / G.722 等 | 动态 PT | 不在当前范围，遇到时按错误处理 | 未支持 |
 
-摄像头默认音频编码多为 G.711（8 kHz、8 bit、常见 20 ms 一帧 = 160 采样 / 160 字节载荷）；播放端与录像端只接受 AAC，因此 G.711 需要转码。
+摄像头默认音频编码多为 G.711（8 kHz、8 bit、常见 20 ms 一帧 = 160 采样 / 160 字节载荷）；播放端与录像端只接受 AAC，因此 G.711 需要转码。当前版本尚未实现该转码，SDP 中仅识别 H.264 / H.265 与 AAC 轨道。
 
 ## 2. 音频策略（audioPolicy）
 
@@ -19,8 +21,8 @@
 
 | 取值 | 含义 |
 |---|---|
-| `use`（默认） | 使用音频。AAC 直通；G.711 在 relay worker 内转码为 AAC |
-| `ignore` | 忽略音频。只取视频轨道，不创建编码器上下文 |
+| `use`（默认） | 使用音频。当前仅支持 AAC 直通；G.711 转码为设计方案（见 3.2） |
+| `ignore` | 忽略音频。只取视频轨道 |
 
 ## 3. 数据流
 
@@ -38,7 +40,9 @@
 
 AAC 序列头（AudioSpecificConfig）取自 SDP fmtp 的 `config` 十六进制值，由 `setAacSequenceFrame` 构造为 FLV 序列头帧，在首个音频帧前下发一次。AU 头字段宽度来自 SDP 的 `sizelength` / `indexlength` / `indexdeltalength`（缺省 13/3/3）。
 
-### 3.2 G.711 转码
+### 3.2 G.711 转码（设计方案，尚未实现）
+
+> 以下为待实现的转码方案，代码中尚无对应实现。
 
 ```text
 摄像头 G.711 RTP 包（PT 0=PCMU / PT 8=PCMA）
@@ -57,18 +61,18 @@ AAC 序列头（AudioSpecificConfig）取自 SDP fmtp 的 `config` 十六进制�
 - **时间戳**：音频 RTP 时间戳按 32 位回绕展开后锚定首帧为 0，换算为毫秒；编码输出按每帧 1024 采样推进。
 - **序列头**：编码器输出的 AudioSpecificConfig 封装为 FLV 序列头帧，首次下发一次。
 
-## 4. 执行位置与编码器上下文
+## 4. 执行位置与编码器上下文（设计方案）
 
-- 转码在 relay worker 进程内完成，与 RTSP 拉流、RTP 解包、视频直通同一进程。输出直接走 `feedFrame` → 共享内存帧总线，复用注册前暂存、时间戳、GOP 缓存与序列头去重。
+- 转码设计在 relay worker 进程内完成，与 RTSP 拉流、RTP 解包、视频直通同一进程。输出直接走 `feedFrame` → 共享内存帧总线，复用注册前暂存、时间戳、GOP 缓存与序列头去重。
 - **每路转码流独立一个编码器上下文**（`AVCodecContext` + `AVFrame` + `AVPacket`），因为编码器有 MDCT 重叠缓冲、码率控制等跨帧状态，不能跨流共用，也不能每帧开关。
 - FFI 库句柄与 G.711 查表在进程内全局共享一份。
 - 不转码的流（AAC 直通、`audioPolicy=ignore`、纯视频）不创建上下文。
 - 上下文在流启动确认 G.711 时创建，`stop()` / 断线重连重建时释放。单 worker 内多路按事件循环串行调用各自上下文，无需加锁。
 - 扩展靠多开 relay worker（`MP_RELAY_COUNT=N`），每个 worker 独立持有连接与编码器上下文。
 
-## 5. 依赖与构建
+## 5. 依赖与构建（设计方案）
 
-截图（`CoverDecoder`）与音频转码共用同一套精简 FFmpeg 库，位于 `vendor/ffmpeg/lib`：
+截图（`CoverDecoder`）使用位于 `vendor/ffmpeg/lib` 的精简 FFmpeg 库；G.711 转码方案计划与截图共用同一套库并增加 AAC 编码器：
 
 | 库 / 组件 | 用途 | 必需 |
 |---|---|---|
@@ -94,9 +98,9 @@ AAC 序列头（AudioSpecificConfig）取自 SDP fmtp 的 `config` 十六进制�
 
 平台限制：FFI 与 `.so` 仅 Linux；Windows 开发环境不可用，按 `isAvailable()` 判定。FFI 或 AAC 编码器不可用时按错误上报，不静默丢弃音频。
 
-## 6. 性能与容量
+## 6. 性能与容量（方案估算）
 
-单 relay worker 估算（基准：现有单进程 800 路 H.264+AAC 直通，每路约 0.125% 单核）：
+单 relay worker 估算（基准：现有单进程 800 路 H.264+AAC 直通，每路约 0.125% 单核；G.711 转码部分为方案实测的估算值）：
 
 | 项 | 单路开销 |
 |---|---|
@@ -124,6 +128,7 @@ AAC 序列头（AudioSpecificConfig）取自 SDP fmtp 的 `config` 十六进制�
 ## 7. 测试
 
 - 性能测试：`tests/bench/aac_ffi/bench_aac_ffi.php`，FFI 编码器吞吐测试（默认 30 秒，48 kHz 单声道正弦波）。前置：WSL/Linux、ext-ffi、libavcodec-dev；先执行 `bash tests/bench/aac_ffi/build.sh` 编译 C 封装。
+- 已实现的 AAC 直通路径由 `tests/e2e/groups/rtsp.php` 覆盖（假 RTSP 源 → relay 拉流 → 本地流注册与编码识别 → HTTP-FLV 拉流校验，`audioPolicy=use`）。
 - 单元测试（规划）：G.711 查表输出、SDP 对 PCMU/PCMA 的识别、PCM 累积与帧长切分、编码输出可被解码器识别。
 - 端到端（规划）：带 G.711 音频的 RTSP 源 → 本地流 → HTTP-FLV 拉流，ffprobe 校验 h264+aac、全量解码 0 错误。
 

@@ -41,7 +41,7 @@
   "url": "https://wy3.github.io/media-server/",
   "codeRepository": "https://github.com/wy3/media-server",
   "downloadUrl": "https://github.com/wy3/media-server/releases",
-  "license": "https://github.com/wy3/media-server/blob/main/LICENSE",
+  "license": "https://github.com/wy3/media-server/blob/master/LICENSE",
   "programmingLanguage": "PHP",
   "runtimePlatform": "PHP >= 8.2",
   "offers": {
@@ -263,7 +263,7 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 12a8 8 0 0 1 8-8M20 12a8 8 0 0 1-8 8"/><path d="M12 4 8 8m4-4 4 4M12 20l4-4m-4 4-4-4"/></svg>
           </span>
           <h3>Remote source pull</h3>
-          <p>Relay workers pull RTSP, HTTP-FLV, WS-FLV and HLS sources into local streams. RTSP supports Digest and Basic authentication. The console manages configs, auto-start, automatic recording, proxies and runtime state; pulled streams reuse playback, recording and cover snapshots.</p>
+          <p>Relay workers pull RTSP, HTTP-FLV, WS-FLV and HLS sources into local streams. RTSP supports Digest and Basic authentication, and passes AAC-LC audio through; G.711 audio transcoding is still a design plan. The console manages configs, auto-start, automatic recording, proxies and runtime state; pulled streams reuse playback, recording and cover snapshots.</p>
         </article>
 
         <article class="card reveal">
@@ -366,8 +366,8 @@
         <article class="step"><span class="step-num">2</span><div class="step-body"><h3>Live stream testing</h3><div class="code"><button class="copy" type="button">Copy</button><pre><code>curl -N http://127.0.0.1:18080/live/stream.flv</code></pre></div><p class="step-note">HTTP-FLV and RTMP ingest/playback share the same <code>start.php</code> entry point.</p></div></article>
       </div>
       <div class="cards reveal" style="margin-top:18px">
-        <article class="card"><h3>Dependencies</h3><p>PHP 8.2+, ext-json, ext-shmop, workerman/workerman ^5.2, evenement/evenement ^3.0, apix/log ^1.2. Cover snapshots additionally need ext-ffi and the trimmed libav under vendor/ffmpeg/lib (Linux only; set MP_COVER_COUNT=0 to disable). ffmpeg / ffprobe are needed for push and E2E tests. The console has no Node build step.</p></article>
-        <article class="card"><h3>Configuration</h3><p>Configure <code>ServerConfig</code> in <code>start.php</code>, or override it with MP_INGEST_COUNT, MP_PLAY_COUNT, MP_*_PORT, MP_REGISTRY_*, MP_SHM_* and MP_MEMORY_LIMIT environment variables.</p></article>
+        <article class="card"><h3>Dependencies</h3><p>PHP 8.2+, ext-json, ext-shmop, workerman/workerman ^5.2, evenement/evenement ^3.0, apix/log ^1.2. Cover snapshots additionally need ext-ffi and the trimmed libav under vendor/ffmpeg/lib (Linux only; set MP_COVER_COUNT=0 to disable). ffmpeg / ffprobe are needed for push and E2E tests. The admin console is a Vue 3 + Vite app whose build output is committed under public/admin, so running the server does not need Node.</p></article>
+        <article class="card"><h3>Configuration</h3><p>Configure <code>ServerConfig</code> in <code>start.php</code>, or override it with MP_INGEST_COUNT, MP_PLAY_COUNT, MP_*_PORT, MP_REGISTRY_*, MP_SHM_* (including MP_SHM_DIRECTORY_CAPACITY, default 8192) environment variables.</p></article>
         <article class="card"><h3>Console improvements</h3><p>Live bitrate, detailed stream information, cover thumbnails, grouped recording management with cleanup, standard MP4 replay, and pull configs with RTSP, automatic recording and Chinese/English status labels are visible in the console.</p></article>
         <article class="card"><h3>Runtime fixes</h3><p>getSettings and listRecordFiles are handled locally by admin; Worker::runAll is wired into the process entry; admin serves static files only, while play serves FLV only.</p></article>
       </div>
@@ -381,7 +381,7 @@
       <header class="section-head reveal">
         <p class="kicker">Console</p>
         <h2>Admin console</h2>
-        <p class="section-sub">A plain-JS single page app with no build step, served by the admin process.</p>
+        <p class="section-sub">A Vue 3 + Vite single page app; the build output is committed under public/admin and served by the admin process.</p>
       </header>
 
       <div class="shots reveal">
@@ -508,13 +508,13 @@
         <p class="kicker">Limitations</p>
         <h2>Scope and limitations</h2>
         <p class="section-sub">Matches the known-limitations section of the README — worth checking before choosing it.</p>
-        <a class="link-arrow" href="https://github.com/wy3/media-server/blob/main/README.md#known-limitations" target="_blank" rel="noopener">See the full list of limitations</a>
+        <a class="link-arrow" href="https://github.com/wy3/media-server/blob/master/README.md#known-limitations" target="_blank" rel="noopener">See the full list of limitations</a>
       </div>
       <ul class="limit-list reveal">
         <li>Multi-worker deployment requires ext-shmop; shared-memory segments are shared by multiple streams</li>
         <li>Cover snapshots are Linux-only (ext-ffi + trimmed libav under vendor/ffmpeg/lib); set MP_COVER_COUNT=0 elsewhere</li>
         <li>H.265 push works with FFmpeg 6.x via legacy FLV codecId=12; Enhanced RTMP hvc1 needs FFmpeg 7.x</li>
-        <li>Remote source pull and time-range playback are experimental; RTSP supports Digest and Basic authentication</li>
+        <li>Remote source pull and time-range playback are experimental; RTSP supports Digest and Basic authentication, and RTSP audio supports AAC-LC only (G.711 transcoding is still a design plan)</li>
         <li>Only H.264 / H.265 video with AAC audio</li>
         <li>In-browser H.265 playback depends on OS-level HEVC decoding</li>
         <li>Change the default credentials and put the console behind proxy access control in production</li>
@@ -537,7 +537,7 @@
     </div>
     <nav class="footer-links" aria-label="Footer">
       <a href="https://github.com/wy3/media-server" target="_blank" rel="noopener">GitHub</a>
-      <a href="https://github.com/wy3/media-server/blob/main/README.md" target="_blank" rel="noopener">Docs</a>
+      <a href="https://github.com/wy3/media-server/blob/master/README.md" target="_blank" rel="noopener">Docs</a>
       <a href="https://github.com/wy3/media-server/releases" target="_blank" rel="noopener">Releases</a>
       <a href="https://github.com/wy3/media-server/issues" target="_blank" rel="noopener">Issues</a>
     </nav>
