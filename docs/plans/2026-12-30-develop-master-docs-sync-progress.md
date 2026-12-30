@@ -37,3 +37,13 @@
   - `tests/bench/RESULTS.md` / `RESULTS_EN.md`：顶部新增“2026-12-30 develop 分支复测（流目录扩容后）”一节，记录推流 6400/6400、稳态 CPU 45.4%、回环吞吐 21.03 Gbps，拉流 6000/6000、回环 Tx 25.22 Gbps（101%），以及 `MP_SHM_DATAKB=2048`、`MP_COVER_COUNT=0` 的运行说明。
 - 结论：文档与网站编辑完成；`develop` 上 `php tests/smoke.php` 244 项通过；站内相对链接目标均存在；残留关键词（`/blob/main/`、`MP_MEMORY_LIMIT`、`plain-JS`、`no Node build step`、`无 Node 构建步骤`）检查为 0。
 - 下一步：提交文档更新到 `develop`，再合并到 `master` 并复跑冒烟测试。
+## 2026-12-30 17:10 提交与合并完成（待推送）
+
+- 阶段：开发完成，待推送
+- 做了什么：
+  - 在 `develop` 上提交 `e13b8b8 docs: 同步 develop 文档与项目网页（RTSP 音频、流目录容量）`（10 个文件，+278/−35）。
+  - 切到 `master`，`git merge --no-ff develop` 生成合并提交 `d85c441 Merge branch 'develop' into master`。
+  - 验证：`git merge-base --is-ancestor develop master` 返回成功；`git diff develop master` 无差异；合并后的 `master` 上 `php tests/smoke.php` 244 项全部通过。
+  - 已切回 `develop`。
+- 结论：本地 `develop` 领先 `origin/develop` 1 个提交（`e13b8b8`），本地 `master` 领先 `origin/master` 5 个提交（`d85c441` 及带入的 4 个提交），尚未推送。
+- 下一步：经用户确认后执行 `git push origin develop master`，触发 GitHub Pages 发布。
